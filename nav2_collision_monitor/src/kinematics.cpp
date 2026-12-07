@@ -21,10 +21,18 @@ namespace nav2_collision_monitor
 
 void transformPoints(const Pose & pose, std::vector<Point> & points)
 {
+  transformPointCoordinates(pose, points, points);
+}
+
+// AI-assisted (Codex): reuse output storage without copying point metadata.
+void transformPointCoordinates(
+  const Pose & pose, const std::vector<Point> & input, std::vector<Point> & output)
+{
   const double cos_theta = std::cos(pose.theta);
   const double sin_theta = std::sin(pose.theta);
+  output.resize(input.size());
 
-  for (Point & point : points) {
+  for (std::size_t i = 0; i < input.size(); ++i) {
     // p = R*p' + pose
     // p' = Rt * (p - pose)
     // where:
@@ -34,10 +42,10 @@ void transformPoints(const Pose & pose, std::vector<Point> & points)
     //     [cos_theta -sin_theta]
     //     [sin_theta  cos_theta]
     //   Rt - transposed (inverted) rotation matrix
-    const double mul_x = point.x - pose.x;
-    const double mul_y = point.y - pose.y;
-    point.x = mul_x * cos_theta + mul_y * sin_theta;
-    point.y = -mul_x * sin_theta + mul_y * cos_theta;
+    const double mul_x = input[i].x - pose.x;
+    const double mul_y = input[i].y - pose.y;
+    output[i].x = mul_x * cos_theta + mul_y * sin_theta;
+    output[i].y = -mul_x * sin_theta + mul_y * cos_theta;
   }
 }
 

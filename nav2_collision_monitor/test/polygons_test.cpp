@@ -933,10 +933,18 @@ TEST_F(Tester, testPolygonGetCollisionTime)
   // Two points 0.2 m ahead the footprint (0.5 m)
   std::unordered_map<std::string, std::vector<nav2_collision_monitor::Point>> points_map;
   std::vector<nav2_collision_monitor::Point> triggering_points;
-  points_map.insert({OBSERVATION_SOURCE_NAME, {{0.7, -0.01}, {0.7, 0.01}}});
+  // AI-assisted (Codex): verify triggering points retain original coordinates and metadata.
+  points_map.insert({OBSERVATION_SOURCE_NAME,
+      {{0.7, -0.01, 7.5, "cover_lidars_tower_level"}, {0.7, 0.01, 0.1, "cover_lidars"}}});
   // Collision is expected to be ~= 0.2 m / 0.5 m/s seconds
   EXPECT_NEAR(
     polygon_->getCollisionTime(points_map, vel, triggering_points), 0.4, SIMULATION_TIME_STEP);
+  ASSERT_EQ(triggering_points.size(), 2u);
+  EXPECT_DOUBLE_EQ(triggering_points[0].x, 0.7);
+  EXPECT_DOUBLE_EQ(triggering_points[0].z, 7.5);
+  EXPECT_EQ(triggering_points[0].source, "cover_lidars_tower_level");
+  EXPECT_DOUBLE_EQ(triggering_points[1].z, 0.1);
+  EXPECT_EQ(triggering_points[1].source, "cover_lidars");
 
   // Backward movement check
   vel = {-0.5, 0.0, 0.0};  // 0.5 m/s backward movement

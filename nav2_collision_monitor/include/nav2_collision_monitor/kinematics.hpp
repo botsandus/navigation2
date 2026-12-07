@@ -31,6 +31,19 @@ namespace nav2_collision_monitor
 void transformPoints(const Pose & pose, std::vector<Point> & points);
 
 /**
+ * @note Prepared with Codex assistance.
+ * @brief Transform XY coordinates from an immutable input into a reusable output buffer.
+ * Resizes output to match input. Existing output z/source metadata is left unchanged;
+ * callers that need it should initialize output from input before the first transform.
+ * Input and output may refer to the same vector.
+ * @param pose Origin of the new frame
+ * @param input Points in the original frame
+ * @param output Points receiving the transformed XY coordinates
+ */
+void transformPointCoordinates(
+  const Pose & pose, const std::vector<Point> & input, std::vector<Point> & output);
+
+/**
  * @brief Linearly projects pose towards to velocity direction on dt time interval.
  * Turns the velocity on twist angle for dt time interval.
  * @param dt Time step (in seconds). Should be relatively small

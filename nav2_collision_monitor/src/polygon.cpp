@@ -375,8 +375,10 @@ double Polygon::getCollisionTime(
     // NOTE: vel is changing during the simulation
     projectState(simulation_time_step_, pose, vel);
     // Transform collision_points to the frame concerned with current robot pose
-    points_transformed = collision_points;
-    transformPoints(pose, points_transformed);
+    // AI-assisted (Codex): only XY changes during prediction. Do not copy every point's
+    // source string again at every simulation step. Always transform from the
+    // original coordinates, not from the previous prediction.
+    transformPointCoordinates(pose, collision_points, points_transformed);
     // If the collision occurred on this stage, return the actual time before a collision
     // as if robot was moved with given velocity
     std::vector<std::size_t> triggering_indices;

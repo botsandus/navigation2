@@ -89,6 +89,41 @@ TEST(KinematicsTest, testProjectState)
   EXPECT_NEAR(vel.tw, M_PI / 4.0, EPSILON);  // should be the same
 }
 
+// AI-assisted (Codex): regression coverage for reusable prediction storage.
+TEST(KinematicsTest, repeatedPredictionsUseOriginalCoordinatesAndPreserveMetadata)
+{
+  const std::vector<nav2_collision_monitor::Point> original = {
+    {3.0, 2.0, 7.5, "cover_lidars_tower_level"},
+    {0.0, -1.0, 0.1, "cover_lidars"},
+    {-2.0, 1.5, 21.0, "another_long_source_name"}};
+  auto predicted = original;
+  for (const auto & pose : std::vector<nav2_collision_monitor::Pose>{
+    {0.0, 0.0, 0.0}, {0.2, 0.0, 0.0}, {-0.1, 0.3, M_PI / 3.0},
+    {0.0, 0.0, -M_PI}, {1.0, -2.0, M_PI / 6.0}})
+  {
+    nav2_collision_monitor::transformPointCoordinates(pose, original, predicted);
+    for (std::size_t i = 0; i < original.size(); ++i) {
+      const double x = original[i].x - pose.x;
+      const double y = original[i].y - pose.y;
+      EXPECT_DOUBLE_EQ(predicted[i].x, x * std::cos(pose.theta) + y * std::sin(pose.theta));
+      EXPECT_DOUBLE_EQ(predicted[i].y, -x * std::sin(pose.theta) + y * std::cos(pose.theta));
+      EXPECT_DOUBLE_EQ(predicted[i].z, original[i].z);
+      EXPECT_EQ(predicted[i].source, original[i].source);
+    }
+  }
+}
+
+TEST(KinematicsTest, coordinateTransformResizesAndSupportsEmptyInput)
+{
+  std::vector<nav2_collision_monitor::Point> output;
+  nav2_collision_monitor::transformPointCoordinates({0.0, 0.0, 0.0}, {{1.0, 2.0}}, output);
+  ASSERT_EQ(output.size(), 1u);
+  EXPECT_DOUBLE_EQ(output[0].x, 1.0);
+  EXPECT_DOUBLE_EQ(output[0].y, 2.0);
+  nav2_collision_monitor::transformPointCoordinates({0.0, 0.0, 0.0}, {}, output);
+  EXPECT_TRUE(output.empty());
+}
+
 int main(int argc, char ** argv)
 {
   ::testing::InitGoogleTest(&argc, argv);
