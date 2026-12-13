@@ -603,7 +603,7 @@ AmclNode::laserReceived(sensor_msgs::msg::LaserScan::ConstSharedPtr laser_scan)
     int max_weight_hyp = -1;
     if (getMaxWeightHyp(hyps, max_weight_hyps, max_weight_hyp)) {
       publishAmclPose(laser_scan, hyps, max_weight_hyp);
-      calculateMaptoOdomTransform(laser_scan, hyps, max_weight_hyp);
+      calculateMaptoOdomTransform(hyps, max_weight_hyp);
 
       if (tf_broadcast_ == true) {
         // We want to send a transform that is good up until a
@@ -883,33 +883,24 @@ AmclNode::publishAmclPose(
 
 void
 AmclNode::calculateMaptoOdomTransform(
-  const sensor_msgs::msg::LaserScan::ConstSharedPtr & laser_scan,
   const std::vector<amcl_hyp_t> & hyps, const int & max_weight_hyp)
 {
-  // subtracting base to odom from map to base and send map to odom instead
-
+  // Subtracting base to odom from map to base and send map to odom instead.
+  // The base to odom transform is the one already looked up for this scan
+  // (latest_odom_pose_). Looking the scan stamp up a second time can fail when
+  // the stamp has left the tf cache in the meantime (slow first update), which
+  // left latest_tf_ at identity while the transform was still sent.
   tf2::Quaternion q;
   q.setRPY(0, 0, hyps[max_weight_hyp].pf_pose_mean.v[2]);
-  tf2::Transform tmp_tf(q, tf2::Vector3(
-        hyps[max_weight_hyp].pf_pose_mean.v[0],
-        hyps[max_weight_hyp].pf_pose_mean.v[1],
-        0.0));
+  tf2::Transform map_to_base(q, tf2::Vector3(
+      hyps[max_weight_hyp].pf_pose_mean.v[0],
+      hyps[max_weight_hyp].pf_pose_mean.v[1],
+      0.0));
 
-  geometry_msgs::msg::PoseStamped tmp_tf_stamped;
-  tmp_tf_stamped.header.frame_id = base_frame_id_;
-  tmp_tf_stamped.header.stamp = laser_scan->header.stamp;
-  tf2::toMsg(tmp_tf.inverse(), tmp_tf_stamped.pose);
+  tf2::Transform odom_to_base;
+  tf2::fromMsg(latest_odom_pose_.pose, odom_to_base);
 
-  std::string tf_error;
-  const auto odom_to_map = transform_manager_->transformStampedPose(
-    odom_frame_id_, tmp_tf_stamped, 0.0, &tf_error);
-  if (!odom_to_map) {
-    RCLCPP_DEBUG(get_logger(), "Failed to subtract base to odom transform: (%s)",
-      tf_error.c_str());
-    return;
-  }
-
-  tf2::impl::Converter<true, false>::convert(odom_to_map->pose, latest_tf_);
+  latest_tf_ = odom_to_base * map_to_base.inverse();
   latest_tf_valid_ = true;
 }
 

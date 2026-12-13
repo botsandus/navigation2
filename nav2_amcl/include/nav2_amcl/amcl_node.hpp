@@ -349,7 +349,6 @@ protected:
    * @brief Determine TF transformation from map to odom
    */
   void calculateMaptoOdomTransform(
-    const sensor_msgs::msg::LaserScan::ConstSharedPtr & laser_scan,
     const std::vector<amcl_hyp_t> & hyps,
     const int & max_weight_hyp);
   /*
