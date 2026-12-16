@@ -36,11 +36,14 @@ This provides a more regular stream of commands to a robot base and interpolates
 While this is not required, it is a nice design feature.
 It is possible to also simply run the smoother at `cmd_vel` rate to smooth velocities alone without interpolation.
 
-There are two primary operation modes: open and closed loop.
+There are two primary operation modes: open and closed loop, plus a bounded lead variant of open loop.
 In open-loop, the node assumes that the robot was able to achieve the velocity send to it in the last command which was smoothed (which should be a good assumption if acceleration limits are set properly).
 This is useful when robot odometry is not particularly accurate or has significant latency relative to `smoothing_frequency` so there isn't a delay in the feedback loop.
 In closed-loop, the node will read from the odometry topic and apply a smoother over it to obtain the robot's current speed.
 This will be used to determine the robot's current velocity and therefore achievable velocity targets by the velocity, acceleration, and deadband constraints using live data.
+In bounded lead, the node works in open loop, but a command that speeds up may not run more than `max_lead` ahead of the velocity measured by odometry.
+When the robot does not follow (for example when it is slow to move off), the command waits for it instead of building a gap that the base controller then closes with an acceleration above `max_accel`.
+The command never steps back because of this limit, and slowing down stays open loop, so stops are not delayed by the feedback.
 
 ## Parameters
 
@@ -51,7 +54,7 @@ velocity_smoother:
   ros__parameters:
   	smoothing_frequency: 20.0  # Rate to run smoother
   	scale_velocities: false  # scale velocities proportionally if any axis is outside of acceleration range to follow same vector, if possible
-  	feedback: "OPEN_LOOP"  # Type of feedback for current speed. Open loop uses the last smoothed output. Closed loop uses robot odometry
+  	feedback: "OPEN_LOOP"  # Type of feedback for current speed. Open loop uses the last smoothed output. Closed loop uses robot odometry. Bounded lead ("BOUNDED_LEAD") is open loop with the command kept within max_lead of the odometry when speeding up
   	max_velocity: [0.5, 0.0, 2.5]  # Maximum velocities, ordered [Vx, Vy, Vw]
    	min_velocity: [-0.5, 0.0, -2.5]  # Minimum velocities, ordered [Vx, Vy, Vw]
    	deadband_velocity: [0.0, 0.0, 0.0]  # A deadband of velocities below which they should be zero-ed out for sending to the robot base controller, ordered [Vx, Vy, Vw]
@@ -60,6 +63,7 @@ velocity_smoother:
    	max_decel: [-2.5, 0.0, -3.2]  # Maximum deceleration, ordered [Ax, Ay, Aw]
    	odom_topic: "odom"  # Topic of odometry to use for estimating current velocities
    	odom_duration: 0.1  # Period of time (s) to sample odometry information in for velocity estimation
+   	max_lead: [0.0, 0.0, 0.0]  # Maximum lead of the command over the measured velocity when speeding up, used by the BOUNDED_LEAD feedback, ordered [Vx, Vy, Vw]. 0.0 disables the limit on that axis
 	enable_stamped_cmd_vel: false # Whether to stamp the velocity. True uses TwistStamped. False uses Twist
 ```
 
@@ -81,6 +85,7 @@ sudo apt-get install ros-<ros2-distro>-nav2-velocity-smoother
 
 Typically: if you have low rate odometry, you should use open-loop mode or set the smoothing frequency relatively similar to that of your `cmd_vel` topic. If you have high rate odometry, you can use closed-loop mode with a higher smoothing frequency since you'll have more up to date information to smooth based off of. Do not exceed the smoothing frequency to your odometry frequency in closed loop mode. Also consider the ``odom_duration`` to use relative to your odometry publication rate and noise characteristics.
 If the smoothing frequency out paces odometry or poorly selected ``odom_duration``s are used, the robot can oscillate and/or accelerate slowly due to latency in closed loop mode.
+In bounded lead mode, `max_lead` sets the steepest ramp the robot can be asked for: about `max_lead` divided by the delay between a command and the measured response (including ``odom_duration``). Keep it above `max_accel` times that delay, otherwise the robot accelerates more slowly than `max_accel`.
 
 When in doubt, open-loop is a reasonable choice for most users.
 

@@ -881,6 +881,210 @@ TEST(VelocitySmootherTest, testDynamicParameter)
   smoother.reset();
 }
 
+TEST(VelocitySmootherTest, testapplyLeadLimit)
+{
+  auto smoother = std::make_shared<VelSmootherShim>();
+
+  // No lead set: command is unchanged
+  EXPECT_EQ(smoother->applyLeadLimit(0.0, 0.3, 0.0, 0.0), 0.3);
+
+  // Robot standing: the command stops at the lead
+  EXPECT_NEAR(smoother->applyLeadLimit(0.0, 0.3, 0.0, 0.05), 0.05, 1e-9);
+  EXPECT_NEAR(smoother->applyLeadLimit(0.0, -0.3, 0.0, 0.05), -0.05, 1e-9);
+
+  // Robot following: the command is unchanged within the lead, limited beyond it
+  EXPECT_EQ(smoother->applyLeadLimit(0.20, 0.22, 0.18, 0.05), 0.22);
+  EXPECT_NEAR(smoother->applyLeadLimit(0.20, 0.30, 0.22, 0.05), 0.27, 1e-9);
+  EXPECT_EQ(smoother->applyLeadLimit(-0.20, -0.22, -0.18, 0.05), -0.22);
+  EXPECT_NEAR(smoother->applyLeadLimit(-0.20, -0.30, -0.22, 0.05), -0.27, 1e-9);
+
+  // Robot far behind: the command waits at its last value, it does not step back
+  EXPECT_EQ(smoother->applyLeadLimit(0.20, 0.22, 0.05, 0.05), 0.20);
+  EXPECT_EQ(smoother->applyLeadLimit(-0.20, -0.22, -0.05, 0.05), -0.20);
+
+  // Robot measured as moving the other way counts as standing
+  EXPECT_NEAR(smoother->applyLeadLimit(0.0, 0.3, -0.2, 0.05), 0.05, 1e-9);
+  EXPECT_NEAR(smoother->applyLeadLimit(0.0, -0.3, 0.2, 0.05), -0.05, 1e-9);
+
+  // Slowing down, stopping and passing through zero are never limited
+  EXPECT_EQ(smoother->applyLeadLimit(0.40, 0.30, 0.0, 0.05), 0.30);
+  EXPECT_EQ(smoother->applyLeadLimit(-0.40, -0.30, 0.0, 0.05), -0.30);
+  EXPECT_EQ(smoother->applyLeadLimit(0.40, 0.0, 0.0, 0.05), 0.0);
+  EXPECT_EQ(smoother->applyLeadLimit(0.10, -0.20, 0.0, 0.05), -0.20);
+}
+
+TEST(VelocitySmootherTest, boundedLeadTestTimer)
+{
+  auto smoother =
+    std::make_shared<VelSmootherShim>();
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(smoother->get_node_base_interface());
+  std::vector<double> max_lead{0.1, 0.0, 0.0};
+  smoother->declare_parameter("feedback", rclcpp::ParameterValue(std::string("BOUNDED_LEAD")));
+  smoother->declare_parameter("max_lead", rclcpp::ParameterValue(max_lead));
+  smoother->declare_parameter("velocity_timeout", rclcpp::ParameterValue(10.0));
+  rclcpp_lifecycle::State state;
+  EXPECT_EQ(smoother->configure(state), nav2::CallbackReturn::SUCCESS);
+  smoother->activate(state);
+
+  std::vector<double> linear_vels;
+  auto subscription = nav2_util::TwistSubscriber(
+    smoother,
+    "cmd_vel_smoothed",
+    [&](geometry_msgs::msg::Twist::ConstSharedPtr msg) {
+      linear_vels.push_back(msg->linear.x);
+    }, [&](geometry_msgs::msg::TwistStamped::ConstSharedPtr msg) {
+      linear_vels.push_back(msg->twist.linear.x);
+    });
+
+  auto odom_pub = smoother->create_publisher<nav_msgs::msg::Odometry>("odom");
+  odom_pub->on_activate();
+  nav_msgs::msg::Odometry odom_msg;
+  odom_msg.header.frame_id = "odom";
+  odom_msg.child_frame_id = "base_link";
+
+  auto cmd = std::make_shared<geometry_msgs::msg::TwistStamped>();
+  cmd->twist.linear.x = 1.0;  // Max is 0.5, so should threshold
+  smoother->sendCommandMsg(cmd);
+
+  // Robot does not move: the command must wait at the allowed lead
+  auto start = smoother->now();
+  while (smoother->now() - start < 0.7s) {
+    odom_msg.header.stamp = smoother->now();
+    odom_pub->publish(odom_msg);
+    executor.spin_some();
+  }
+
+  ASSERT_GT(linear_vels.size(), 8u);
+  for (unsigned int i = 0; i != linear_vels.size(); i++) {
+    EXPECT_LE(linear_vels[i], 0.1 + 1e-6);
+  }
+  EXPECT_NEAR(linear_vels.back(), 0.1, 1e-6);
+
+  // Robot follows the command: the ramp resumes, up to the maximum velocity
+  const size_t following_start = linear_vels.size();
+  start = smoother->now();
+  while (smoother->now() - start < 1.5s) {
+    odom_msg.header.stamp = smoother->now();
+    odom_msg.twist.twist.linear.x = linear_vels.back();
+    odom_pub->publish(odom_msg);
+    executor.spin_some();
+  }
+
+  EXPECT_NEAR(linear_vels.back(), 0.5, 1e-6);
+  for (size_t i = following_start; i != linear_vels.size(); i++) {
+    const double diff = linear_vels[i] - linear_vels[i - 1];
+    EXPECT_GE(diff, -1e-9);  // never steps back while speeding up
+    EXPECT_LT(diff, 0.126);  // default accel of 2.5 / 20 hz = 0.125
+    EXPECT_LE(linear_vels[i], 0.5);
+  }
+
+  // Slowing down is open loop: the command goes to zero although odometry still reads 0.5 m/s
+  cmd->twist.linear.x = 0.0;
+  smoother->sendCommandMsg(cmd);
+  start = smoother->now();
+  while (smoother->now() - start < 0.7s) {
+    odom_msg.header.stamp = smoother->now();
+    odom_pub->publish(odom_msg);
+    executor.spin_some();
+  }
+  EXPECT_EQ(linear_vels.back(), 0.0);
+}
+
+TEST(VelocitySmootherTest, testInvalidParamsLead)
+{
+  rclcpp_lifecycle::State state;
+
+  auto smoother = std::make_shared<VelSmootherShim>();
+  std::vector<double> bad_size{0.05, 0.0};
+  smoother->declare_parameter("max_lead", rclcpp::ParameterValue(bad_size));
+  EXPECT_EQ(smoother->configure(state), nav2::CallbackReturn::FAILURE);
+
+  auto smoother2 = std::make_shared<VelSmootherShim>();
+  std::vector<double> negative{-0.05, 0.0, 0.0};
+  smoother2->declare_parameter("max_lead", rclcpp::ParameterValue(negative));
+  EXPECT_EQ(smoother2->configure(state), nav2::CallbackReturn::FAILURE);
+
+  // The lead follows the size of the other limits
+  auto smoother3 = std::make_shared<VelSmootherShim>();
+  std::vector<double> six(6, 0.5);
+  std::vector<double> six_neg(6, -0.5);
+  std::vector<double> six_zero(6, 0.0);
+  smoother3->declare_parameter("max_velocity", rclcpp::ParameterValue(six));
+  smoother3->declare_parameter("min_velocity", rclcpp::ParameterValue(six_neg));
+  smoother3->declare_parameter("max_accel", rclcpp::ParameterValue(six));
+  smoother3->declare_parameter("max_decel", rclcpp::ParameterValue(six_neg));
+  smoother3->declare_parameter("deadband_velocity", rclcpp::ParameterValue(six_zero));
+  smoother3->declare_parameter("feedback", rclcpp::ParameterValue(std::string("BOUNDED_LEAD")));
+  EXPECT_EQ(smoother3->configure(state), nav2::CallbackReturn::SUCCESS);
+  EXPECT_EQ(smoother3->get_parameter("max_lead").as_double_array(), six_zero);
+}
+
+TEST(VelocitySmootherTest, testDynamicParameterBoundedLead)
+{
+  auto smoother =
+    std::make_shared<VelSmootherShim>();
+  rclcpp_lifecycle::State state;
+  smoother->configure(state);
+  smoother->activate(state);
+
+  auto rec_param = std::make_shared<rclcpp::AsyncParametersClient>(
+    smoother->get_node_base_interface(), smoother->get_node_topics_interface(),
+    smoother->get_node_graph_interface(),
+    smoother->get_node_services_interface());
+
+  std::vector<double> max_lead{0.05, 0.0, 0.3};
+  std::vector<double> bad_size{0.05, 0.0};
+  std::vector<double> negative{-0.05, 0.0, 0.0};
+
+  auto results = rec_param->set_parameters_atomically(
+    {rclcpp::Parameter("feedback", std::string("BOUNDED_LEAD")),
+      rclcpp::Parameter("max_lead", max_lead)});
+  rclcpp::spin_until_future_complete(smoother->get_node_base_interface(), results);
+  EXPECT_TRUE(results.get().successful);
+  EXPECT_EQ(smoother->get_parameter("feedback").as_string(), std::string("BOUNDED_LEAD"));
+  EXPECT_EQ(smoother->get_parameter("max_lead").as_double_array(), max_lead);
+
+  // The limit is active: from rest and without odometry the command stops at the lead
+  auto twist = smoother->smoothFromRest();
+  EXPECT_NEAR(twist.linear.x, 0.05, 1e-9);
+  EXPECT_NEAR(twist.angular.z, 0.16, 1e-9);  // default accel of 3.2 / 20 hz, below the lead
+
+  // Invalid leads are rejected
+  results = rec_param->set_parameters_atomically({rclcpp::Parameter("max_lead", bad_size)});
+  rclcpp::spin_until_future_complete(smoother->get_node_base_interface(), results);
+  EXPECT_FALSE(results.get().successful);
+  results = rec_param->set_parameters_atomically({rclcpp::Parameter("max_lead", negative)});
+  rclcpp::spin_until_future_complete(smoother->get_node_base_interface(), results);
+  EXPECT_FALSE(results.get().successful);
+  EXPECT_EQ(smoother->get_parameter("max_lead").as_double_array(), max_lead);
+
+  // Back to open loop: same lead, no limit any more
+  results = rec_param->set_parameters_atomically(
+    {rclcpp::Parameter("feedback", std::string("OPEN_LOOP"))});
+  rclcpp::spin_until_future_complete(smoother->get_node_base_interface(), results);
+  EXPECT_TRUE(results.get().successful);
+  twist = smoother->smoothFromRest();
+  EXPECT_NEAR(twist.linear.x, 0.125, 1e-9);  // default accel of 2.5 / 20 hz
+
+  // And from closed loop to bounded lead
+  results = rec_param->set_parameters_atomically(
+    {rclcpp::Parameter("feedback", std::string("CLOSED_LOOP"))});
+  rclcpp::spin_until_future_complete(smoother->get_node_base_interface(), results);
+  EXPECT_TRUE(results.get().successful);
+  results = rec_param->set_parameters_atomically(
+    {rclcpp::Parameter("feedback", std::string("BOUNDED_LEAD"))});
+  rclcpp::spin_until_future_complete(smoother->get_node_base_interface(), results);
+  EXPECT_TRUE(results.get().successful);
+  twist = smoother->smoothFromRest();
+  EXPECT_NEAR(twist.linear.x, 0.05, 1e-9);
+
+  smoother->deactivate(state);
+  smoother->cleanup(state);
+  smoother->shutdown(state);
+  smoother.reset();
+}
+
 int main(int argc, char ** argv)
 {
   ::testing::InitGoogleTest(&argc, argv);

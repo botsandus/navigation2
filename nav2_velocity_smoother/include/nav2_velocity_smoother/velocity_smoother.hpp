@@ -76,6 +76,21 @@ public:
     const double v_curr, const double v_cmd,
     const double accel, const double decel, const double eta);
 
+  /**
+   * @brief Limit how far a command that speeds up may run ahead of the measured velocity
+   * (BOUNDED_LEAD feedback). Commands that slow down, change sign or stay within the
+   * allowed lead are returned unchanged. A limited command is never lower than the last one,
+   * so that the output only waits for the robot and does not step back
+   * @param v_last last smoothed velocity command
+   * @param v_cmd smoothed velocity command for this cycle
+   * @param v_measured measured velocity, from odometry
+   * @param max_lead maximum lead of the command over the measured velocity, 0 to disable
+   * @return Velocity command
+   */
+  double applyLeadLimit(
+    const double v_last, const double v_cmd,
+    const double v_measured, const double max_lead);
+
 protected:
   /**
    * @brief Configures parameters and member variables
@@ -158,6 +173,7 @@ protected:
   double odom_duration_;
   std::string odom_topic_;
   bool open_loop_;
+  bool lead_limited_{false};
   bool stopped_{true};
   bool scale_velocities_;
   bool is_6dof_;
@@ -167,6 +183,7 @@ protected:
   std::vector<double> max_accels_;
   std::vector<double> max_decels_;
   std::vector<double> deadband_velocities_;
+  std::vector<double> max_leads_;
   rclcpp::Duration velocity_timeout_{0, 0};
   rclcpp::Time last_command_time_;
 

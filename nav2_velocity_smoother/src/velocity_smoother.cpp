@@ -79,11 +79,17 @@ VelocitySmoother::on_configure(const rclcpp_lifecycle::State & state)
   size_t size = max_velocities_.size();
   is_6dof_ = (size == 6);
 
+  // Maximum lead of the command over the measured velocity, only used by the BOUNDED_LEAD
+  // feedback. 0.0 leaves an axis without limit
+  max_leads_ = node->declare_or_get_parameter(
+    "max_lead", std::vector<double>(size, 0.0));
+
   if ((size != 3 && size != 6) ||
     min_velocities_.size() != size ||
     max_accels_.size() != size ||
     max_decels_.size() != size ||
-    deadband_velocities_.size() != size)
+    deadband_velocities_.size() != size ||
+    max_leads_.size() != size)
   {
     RCLCPP_ERROR(
       get_logger(),
@@ -125,17 +131,28 @@ VelocitySmoother::on_configure(const rclcpp_lifecycle::State & state)
       on_cleanup(state);
       return nav2::CallbackReturn::FAILURE;
     }
+    if (max_leads_[i] < 0.0) {
+      RCLCPP_ERROR(get_logger(), "Negative values set of max_lead! These should be positive!");
+      on_cleanup(state);
+      return nav2::CallbackReturn::FAILURE;
+    }
   }
 
   // Get control type
   if (feedback_type == "OPEN_LOOP") {
     open_loop_ = true;
+    lead_limited_ = false;
   } else if (feedback_type == "CLOSED_LOOP") {
     open_loop_ = false;
+    lead_limited_ = false;
+  } else if (feedback_type == "BOUNDED_LEAD") {
+    // Open loop, with the command kept within max_lead of the measured velocity when speeding up
+    open_loop_ = true;
+    lead_limited_ = true;
   } else {
     RCLCPP_ERROR(
       get_logger(),
-      "Invalid feedback_type, options are OPEN_LOOP and CLOSED_LOOP.");
+      "Invalid feedback_type, options are OPEN_LOOP, CLOSED_LOOP and BOUNDED_LEAD.");
     on_cleanup(state);
     return nav2::CallbackReturn::FAILURE;
   }
@@ -328,6 +345,27 @@ double VelocitySmoother::applyConstraints(
   return v_curr + std::clamp(eta * dv, v_component_min, v_component_max);
 }
 
+double VelocitySmoother::applyLeadLimit(
+  const double v_last, const double v_cmd,
+  const double v_measured, const double max_lead)
+{
+  // Only a command that speeds up without changing sign is limited: slowing down stays
+  // open loop, so that stops are not delayed by the feedback
+  if (max_lead <= 0.0 || abs(v_cmd) <= abs(v_last) || v_last * v_cmd < 0.0) {
+    return v_cmd;
+  }
+
+  const double sign = v_cmd > 0.0 ? 1.0 : -1.0;
+  // A robot measured as moving the other way counts as stopped
+  const double limit = std::max(0.0, sign * v_measured) + max_lead;
+  if (abs(v_cmd) <= limit) {
+    return v_cmd;
+  }
+
+  // Wait for the robot at the last command rather than stepping back
+  return sign * std::max(limit, abs(v_last));
+}
+
 void VelocitySmoother::smootherTimer()
 {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -483,6 +521,33 @@ void VelocitySmoother::smootherTimer()
       current_.twist.angular.z, command_.twist.angular.z, max_accels_[5], max_decels_[5], eta);
   }
 
+  // Keep the command within the allowed lead over the measured velocity. The limited command is
+  // stored as the last command, so the acceleration ramp resumes from it once the robot follows
+  if (lead_limited_ && odom_smoother_) {
+    const auto measured = odom_smoother_->getTwistStamped().twist;
+    if (!is_6dof_) {
+      cmd_vel->twist.linear.x = applyLeadLimit(
+        last_cmd_.twist.linear.x, cmd_vel->twist.linear.x, measured.linear.x, max_leads_[0]);
+      cmd_vel->twist.linear.y = applyLeadLimit(
+        last_cmd_.twist.linear.y, cmd_vel->twist.linear.y, measured.linear.y, max_leads_[1]);
+      cmd_vel->twist.angular.z = applyLeadLimit(
+        last_cmd_.twist.angular.z, cmd_vel->twist.angular.z, measured.angular.z, max_leads_[2]);
+    } else {
+      cmd_vel->twist.linear.x = applyLeadLimit(
+        last_cmd_.twist.linear.x, cmd_vel->twist.linear.x, measured.linear.x, max_leads_[0]);
+      cmd_vel->twist.linear.y = applyLeadLimit(
+        last_cmd_.twist.linear.y, cmd_vel->twist.linear.y, measured.linear.y, max_leads_[1]);
+      cmd_vel->twist.linear.z = applyLeadLimit(
+        last_cmd_.twist.linear.z, cmd_vel->twist.linear.z, measured.linear.z, max_leads_[2]);
+      cmd_vel->twist.angular.x = applyLeadLimit(
+        last_cmd_.twist.angular.x, cmd_vel->twist.angular.x, measured.angular.x, max_leads_[3]);
+      cmd_vel->twist.angular.y = applyLeadLimit(
+        last_cmd_.twist.angular.y, cmd_vel->twist.angular.y, measured.angular.y, max_leads_[4]);
+      cmd_vel->twist.angular.z = applyLeadLimit(
+        last_cmd_.twist.angular.z, cmd_vel->twist.angular.z, measured.angular.z, max_leads_[5]);
+    }
+  }
+
   last_cmd_ = *cmd_vel;
 
 
@@ -526,6 +591,9 @@ rcl_interfaces::msg::SetParametersResult VelocitySmoother::validateParameterUpda
       continue;
     }
 
+    const bool non_negative_array =
+      param_name == "max_velocity" || param_name == "max_accel" || param_name == "max_lead";
+
     if (param_type == ParameterType::PARAMETER_DOUBLE) {
       if (parameter.as_double() <= 0.0 && param_name == "smoothing_frequency") {
         RCLCPP_WARN(
@@ -550,7 +618,7 @@ rcl_interfaces::msg::SetParametersResult VelocitySmoother::validateParameterUpda
           param_name.c_str(), size);
         result.successful = false;
         break;
-      } else if (param_name == "max_velocity" || param_name == "max_accel") {
+      } else if (non_negative_array) {
         for (auto val : parameter.as_double_array()) {
           if (val < 0.0) {
             RCLCPP_WARN(
@@ -575,10 +643,12 @@ rcl_interfaces::msg::SetParametersResult VelocitySmoother::validateParameterUpda
       }
     } else if (param_type == ParameterType::PARAMETER_STRING) {
       if (param_name == "feedback") {
-        if (parameter.as_string() != "OPEN_LOOP" && parameter.as_string() != "CLOSED_LOOP") {
+        if (parameter.as_string() != "OPEN_LOOP" && parameter.as_string() != "CLOSED_LOOP" &&
+          parameter.as_string() != "BOUNDED_LEAD")
+        {
           RCLCPP_WARN(
             get_logger(),
-            "Invalid feedback_type, options are OPEN_LOOP and CLOSED_LOOP. "
+            "Invalid feedback_type, options are OPEN_LOOP, CLOSED_LOOP and BOUNDED_LEAD. "
             "Ignoring parameter update.");
           result.successful = false;
           break;
@@ -635,14 +705,24 @@ void VelocitySmoother::updateParametersCallback(const std::vector<rclcpp::Parame
         max_decels_ = parameter.as_double_array();
       } else if (param_name == "deadband_velocity") {
         deadband_velocities_ = parameter.as_double_array();
+      } else if (param_name == "max_lead") {
+        max_leads_ = parameter.as_double_array();
       }
     } else if (param_type == ParameterType::PARAMETER_STRING) {
       if (param_name == "feedback") {
         if (parameter.as_string() == "OPEN_LOOP") {
           open_loop_ = true;
+          lead_limited_ = false;
           odom_smoother_.reset();
         } else if (parameter.as_string() == "CLOSED_LOOP") {
           open_loop_ = false;
+          lead_limited_ = false;
+          odom_smoother_ =
+            std::make_unique<nav2_util::OdomSmoother>(
+            shared_from_this(), odom_duration_, odom_topic_);
+        } else if (parameter.as_string() == "BOUNDED_LEAD") {
+          open_loop_ = true;
+          lead_limited_ = true;
           odom_smoother_ =
             std::make_unique<nav2_util::OdomSmoother>(
             shared_from_this(), odom_duration_, odom_topic_);
