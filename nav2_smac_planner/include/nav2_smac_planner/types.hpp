@@ -49,6 +49,8 @@ struct SearchInfo
   float analytic_expansion_max_length{60.0};
   float analytic_expansion_max_cost{200.0};
   bool analytic_expansion_max_cost_override{false};
+  int analytic_expansion_max_direction_changes{-1};  // Negative for no limit
+  bool analytic_expansion_limit_to_goal_cost{false};
   std::string lattice_filepath;
   bool cache_obstacle_heuristic{false};
   bool allow_reverse_expansion{false};

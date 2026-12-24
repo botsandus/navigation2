@@ -116,6 +116,10 @@ void SmacPlannerHybridT<NodeT>::configure(
     node->declare_or_get_parameter(name + ".analytic_expansion_max_cost", 200.0);
   _search_info.analytic_expansion_max_cost_override =
     node->declare_or_get_parameter(name + ".analytic_expansion_max_cost_override", false);
+  _search_info.analytic_expansion_max_direction_changes =
+    node->declare_or_get_parameter(name + ".analytic_expansion_max_direction_changes", -1);
+  _search_info.analytic_expansion_limit_to_goal_cost =
+    node->declare_or_get_parameter(name + ".analytic_expansion_limit_to_goal_cost", false);
   _search_info.use_quadratic_cost_penalty =
     node->declare_or_get_parameter(name + ".use_quadratic_cost_penalty", false);
   _search_info.downsample_obstacle_heuristic =
