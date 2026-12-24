@@ -112,6 +112,12 @@ void SmacPlannerHybridT<NodeT>::configure(
     node->declare_or_get_parameter(name + ".retrospective_penalty", 0.015);
   _search_info.analytic_expansion_ratio =
     node->declare_or_get_parameter(name + ".analytic_expansion_ratio", 3.5);
+  _search_info.allow_rotation_in_place =
+    node->declare_or_get_parameter(name + ".allow_rotation_in_place", false);
+  _search_info.rotation_penalty =
+    node->declare_or_get_parameter(name + ".rotation_penalty", 0.5);
+  _search_info.rotation_start_penalty =
+    node->declare_or_get_parameter(name + ".rotation_start_penalty", 10.0);
   _search_info.analytic_expansion_max_cost =
     node->declare_or_get_parameter(name + ".analytic_expansion_max_cost", 200.0);
   _search_info.analytic_expansion_max_cost_override =

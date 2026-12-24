@@ -188,11 +188,14 @@ void HybridMotionTable::initReedsShepp(
   travel_distance_reward = 1.0f - search_info.retrospective_penalty;
   downsample_obstacle_heuristic = search_info.downsample_obstacle_heuristic;
   use_quadratic_cost_penalty = search_info.use_quadratic_cost_penalty;
+  rotation_penalty = search_info.rotation_penalty;
+  rotation_start_penalty = search_info.rotation_start_penalty;
 
   // if nothing changed, no need to re-compute primitives
   if (num_angle_quantization_in == num_angle_quantization &&
     min_turning_radius == search_info.minimum_turning_radius &&
     allow_primitive_interpolation == search_info.allow_primitive_interpolation &&
+    allow_rotation_in_place == search_info.allow_rotation_in_place &&
     motion_model == MotionModel::REEDS_SHEPP)
   {
     return;
@@ -202,6 +205,7 @@ void HybridMotionTable::initReedsShepp(
   num_angle_quantization_float = static_cast<float>(num_angle_quantization);
   min_turning_radius = search_info.minimum_turning_radius;
   allow_primitive_interpolation = search_info.allow_primitive_interpolation;
+  allow_rotation_in_place = search_info.allow_rotation_in_place;
   motion_model = MotionModel::REEDS_SHEPP;
 
   float angle = 2.0 * asin(sqrt(2.0) / (2 * min_turning_radius));
@@ -255,6 +259,14 @@ void HybridMotionTable::initReedsShepp(
     }
   }
 
+  // Rotations in place by a heading bin, for robots without a minimum turning radius
+  rotation_index = std::numeric_limits<unsigned int>::max();
+  if (allow_rotation_in_place) {
+    rotation_index = projections.size();
+    projections.emplace_back(0.0, 0.0, 1.0, TurnDirection::LEFT);
+    projections.emplace_back(0.0, 0.0, -1.0, TurnDirection::RIGHT);
+  }
+
   // Create the correct OMPL state space
   state_space = std::make_shared<ompl::base::ReedsSheppStateSpace>(min_turning_radius);
 
@@ -282,6 +294,10 @@ void HybridMotionTable::initReedsShepp(
   // Precompute travel costs for each motion primitive
   travel_costs.resize(projections.size());
   for (unsigned int i = 0; i != projections.size(); i++) {
+    if (i >= rotation_index) {
+      travel_costs[i] = rotation_penalty;
+      continue;
+    }
     const TurnDirection turn_dir = projections[i]._turn_dir;
     if (turn_dir != TurnDirection::FORWARD && turn_dir != TurnDirection::REVERSE) {
       // Turning, so length is the arc length
@@ -401,6 +417,18 @@ float NodeHybrid::getTraversalCost(const NodePtr & child)
             "cost without a known SE2 collision cost!");
   }
 
+  // Rotations in place have their own cost, by heading bin and to start one
+  const unsigned int & rotation_index = _ctx->motion_table.rotation_index;
+  const bool has_motion = getMotionPrimitiveIndex() != std::numeric_limits<unsigned int>::max();
+  const bool is_rotation = has_motion && getMotionPrimitiveIndex() >= rotation_index;
+  if (child->getMotionPrimitiveIndex() >= rotation_index) {
+    const float cost_factor = _ctx->motion_table.use_quadratic_cost_penalty ?
+      normalized_cost * normalized_cost : normalized_cost;
+    return (is_rotation ? 0.0f : _ctx->motion_table.rotation_start_penalty) +
+           _ctx->motion_table.rotation_penalty *
+           (1.0f + _ctx->motion_table.cost_penalty * cost_factor);
+  }
+
   const TurnDirection & child_turn_dir = child->getTurnDirection();
   float travel_cost_raw = _ctx->motion_table.travel_costs[child->getMotionPrimitiveIndex()];
   float travel_cost = 0.0;
@@ -432,9 +460,7 @@ float NodeHybrid::getTraversalCost(const NodePtr & child)
   }
 
   const bool is_child_reverse = child->isReverse();
-  if (getMotionPrimitiveIndex() != std::numeric_limits<unsigned int>::max() &&
-    isReverse() != is_child_reverse)
-  {
+  if (has_motion && !is_rotation && isReverse() != is_child_reverse) {
     // Inverting direction of travel (forward <-> reverse): penalizes gear changes
     travel_cost += travel_cost_raw * _ctx->motion_table.direction_change_penalty;
   }

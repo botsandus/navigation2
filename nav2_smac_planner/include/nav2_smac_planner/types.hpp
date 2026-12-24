@@ -45,6 +45,8 @@ struct SearchInfo
   float cost_penalty{2.0};
   float retrospective_penalty{0.015};
   float rotation_penalty{5.0};
+  float rotation_start_penalty{0.0};
+  bool allow_rotation_in_place{false};
   float analytic_expansion_ratio{3.5};
   float analytic_expansion_max_length{60.0};
   float analytic_expansion_max_cost{200.0};
