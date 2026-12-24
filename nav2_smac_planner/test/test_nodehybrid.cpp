@@ -763,6 +763,78 @@ TEST(NodeHybridTest, test_node_reeds_neighbors)
   EXPECT_EQ(neighbors.size(), 0u);
 }
 
+TEST(NodeHybridTest, test_rotation_in_place)
+{
+  nav2_smac_planner::SearchInfo info;
+  info.minimum_turning_radius = 8;
+  info.cost_penalty = 2.0;
+  info.direction_change_penalty = 5.0;
+  info.reverse_penalty = 1.0;
+  info.retrospective_penalty = 0.0;
+  info.rotation_penalty = 0.5;
+  info.rotation_start_penalty = 10.0;
+  const unsigned int size_theta = 72;
+  int max_iterations = 10000;
+  int terminal_checking_interval = 5000;
+  auto lnode = std::make_shared<nav2::LifecycleNode>("test");
+  nav2_smac_planner::AStarAlgorithm<nav2_smac_planner::NodeHybrid> a_star(
+    nav2_smac_planner::MotionModel::REEDS_SHEPP, info);
+  a_star.initialize(
+    false, max_iterations, 10, terminal_checking_interval, 120.0, 401, size_theta);
+  nav2_costmap_2d::Costmap2D costmap(100, 100, 0.05, 0.0, 0.0, 0);
+  costmap.setCost(50, 50, 126);
+  auto costmap_ros = std::make_shared<nav2_costmap_2d::Costmap2DROS>();
+  costmap_ros->on_configure(rclcpp_lifecycle::State());
+  *costmap_ros->getCostmap() = costmap;
+  nav2_smac_planner::GridCollisionChecker checker(costmap_ros, 72, lnode);
+  checker.setFootprint(nav2_costmap_2d::Footprint(), true, 0.0);
+  a_star.setCollisionChecker(&checker);
+  auto ctx = a_star.getContext();
+  const auto init = [&]() {
+      unsigned int size_x = 100, size_y = 100, num_bins = size_theta;
+      nav2_smac_planner::NodeHybrid::initMotionModel(
+        ctx, nav2_smac_planner::MotionModel::REEDS_SHEPP, size_x, size_y, num_bins, info);
+    };
+
+  const unsigned int moves = ctx->motion_table.projections.size();
+  EXPECT_EQ(ctx->motion_table.rotation_index, std::numeric_limits<unsigned int>::max());
+
+  // Enabling it is picked up although nothing else changes
+  info.allow_rotation_in_place = true;
+  init();
+  ASSERT_EQ(ctx->motion_table.projections.size(), moves + 2);
+  ASSERT_EQ(ctx->motion_table.rotation_index, moves);
+
+  nav2_smac_planner::NodeHybrid node(0, ctx);
+  node.pose = nav2_smac_planner::NodeHybrid::Coordinates(50.0, 50.0, 0.0);
+  const auto poses = ctx->motion_table.getProjections(&node);
+  EXPECT_EQ(poses[moves]._x, 50.0f);
+  EXPECT_EQ(poses[moves]._y, 50.0f);
+  EXPECT_EQ(poses[moves]._theta, 1.0f);
+  EXPECT_EQ(poses[moves + 1]._theta, 71.0f);
+
+  using nav2_smac_planner::TurnDirection;
+  const auto make = [&](unsigned int primitive, TurnDirection direction, float x = 30.0f) {
+      auto n = std::make_unique<nav2_smac_planner::NodeHybrid>(1, ctx);
+      n->pose = nav2_smac_planner::NodeHybrid::Coordinates(x, 50.0, 0.0);
+      n->setMotionPrimitiveIndex(primitive, direction);
+      EXPECT_TRUE(n->isNodeValid(false, &checker));
+      return n;
+    };
+  auto forward = make(0, TurnDirection::FORWARD);
+  auto reverse = make(3, TurnDirection::REVERSE);
+  auto rotation = make(moves, TurnDirection::LEFT);
+  auto rotation2 = make(moves, TurnDirection::LEFT);
+  // Starting costs more than continuing
+  EXPECT_NEAR(forward->getTraversalCost(rotation.get()), 10.5f, 0.001);
+  EXPECT_NEAR(rotation->getTraversalCost(rotation2.get()), 0.5f, 0.001);
+  // No direction change to pay after a rotation
+  EXPECT_LT(rotation->getTraversalCost(reverse.get()), forward->getTraversalCost(reverse.get()));
+  // Depends on the cost of the pose
+  auto costly = make(moves, TurnDirection::LEFT, 50.0f);
+  EXPECT_NEAR(rotation->getTraversalCost(costly.get()), 1.0f, 0.001);
+}
+
 TEST(NodeHybridTest, backtrace_preserves_fractional_headings)
 {
   nav2_smac_planner::NodeHybrid::NodeContext ctx;

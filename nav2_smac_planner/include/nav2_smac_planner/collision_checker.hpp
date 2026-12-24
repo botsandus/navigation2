@@ -13,11 +13,13 @@
 // limitations under the License. Reserved.
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "nav2_costmap_2d/footprint_collision_checker.hpp"
 #include "nav2_costmap_2d/costmap_2d_ros.hpp"
 #include "nav2_smac_planner/constants.hpp"
+#include "nav2_smac_planner/types.hpp"
 #include "rclcpp_lifecycle/lifecycle_node.hpp"
 
 #ifndef NAV2_SMAC_PLANNER__COLLISION_CHECKER_HPP_
@@ -106,6 +108,13 @@ public:
     const float start_x, const float start_y, const float goal_x, const float goal_y);
 
   /**
+   * @brief Set up the cost of the clearance between the footprint and the obstacles for a plan,
+   * from the current costmap and footprint. Does nothing for a circular footprint
+   * @param info Search info
+   */
+  void setClearanceCost(const SearchInfo & info);
+
+  /**
    * @brief Whether a center cost is non-traversable at a position due to lethal or max cost
    * @param cost Center cost
    * @param x X coordinate
@@ -156,6 +165,35 @@ public:
   }
 
 protected:
+  /**
+   * @brief Check if in collision, setting the center cost only
+   */
+  bool isPoseInCollision(
+    const float & x, const float & y, const float & theta, const bool & traverse_unknown);
+
+  /**
+   * @brief Raise the cost of a pose by the clearance of its footprint
+   */
+  void addClearanceCost(const float & x, const float & y, const float & angle_bin);
+
+  /**
+   * @brief Distance from a cell to the closest lethal cell. Computed on demand by tiles, since a
+   * search only visits a small part of large costmaps
+   * @return Distance in meters, exact up to the circumscribed radius plus the clearance range
+   */
+  float getObstacleDistance(const int x, const int y);
+
+  static constexpr int TILE_SIZE = 64;
+  bool use_clearance_cost_{false};
+  float clearance_cost_{0.0f}, clearance_range_{0.0f}, clearance_scaling_factor_{0.0f};
+  float desired_clearance_{0.0f}, desired_clearance_penalty_{0.0f};
+  float cost_penalty_{0.0f};
+  bool use_quadratic_cost_penalty_{false};
+  float circumscribed_radius_{0.0f};
+  int tiles_per_row_{0};
+  std::vector<std::vector<float>> distance_tiles_;
+  std::vector<std::vector<std::pair<float, float>>> footprint_edges_;  // In cells, by angle bin
+
   std::vector<nav2_costmap_2d::Footprint> oriented_footprints_;
   nav2_costmap_2d::Footprint unoriented_footprint_;
   float center_cost_;

@@ -217,6 +217,13 @@ typename AnalyticExpansion<NodeT>::AnalyticExpansionNodes AnalyticExpansion<Node
       #endif
     }
 
+    // Leave further changes of direction to the search, which weighs them against alternatives
+    if (_search_info.analytic_expansion_max_direction_changes >= 0 &&
+      direction_changes > _search_info.analytic_expansion_max_direction_changes)
+    {
+      return AnalyticExpansionNodes();
+    }
+
     // A move of sqrt(2) is guaranteed to be in a new cell
     static const float sqrt_2 = sqrtf(2.0f);
 
@@ -303,7 +310,15 @@ typename AnalyticExpansion<NodeT>::AnalyticExpansionNodes AnalyticExpansion<Node
           }
         }
 
-        // (3) Handle exception: there may be no other option close to goal
+        // (3) When the goal itself is in higher cost space, do not cost more on the way to it.
+        // The last interval is the goal, the tolerance is for differences between neighbor cells
+        if (_search_info.analytic_expansion_limit_to_goal_cost &&
+          *max_cost_it > std::max(max_cost, 1.03f * node_costs.back()))
+        {
+          failure = true;
+        }
+
+        // (4) Handle exception: there may be no other option close to goal
         // if max cost is set too low (optional)
         if (failure) {
           if (d < 2.0f * M_PI * _ctx->motion_table.min_turning_radius &&

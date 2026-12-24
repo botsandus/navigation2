@@ -16,6 +16,7 @@
 #define NAV2_SMAC_PLANNER__NODE_HYBRID_HPP_
 
 #include <functional>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -123,6 +124,11 @@ struct HybridMotionTable
   std::vector<std::vector<double>> delta_ys;
   std::vector<TrigValues> trig_values;
   std::vector<float> travel_costs;
+  bool allow_rotation_in_place{false};
+  float rotation_penalty{0.0f};
+  float rotation_start_penalty{0.0f};
+  // Index of the first rotation in place in the projections, which are the last ones
+  unsigned int rotation_index{std::numeric_limits<unsigned int>::max()};
 };
 
 /**
