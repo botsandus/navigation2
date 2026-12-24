@@ -202,6 +202,7 @@ void AStarAlgorithm<NodeT>::setGoal(
     _search_info.max_traversal_cost,
     _search_info.max_traversal_cost_relief_radius / _costmap->getResolution(),
     _start->pose.x, _start->pose.y, mx, my);
+  _collision_checker->setClearanceCost(_search_info);
 
   if constexpr (std::is_base_of_v<Node2D, NodeT>) {
     // Node2D-specific: simplified goal setting, no heading modes

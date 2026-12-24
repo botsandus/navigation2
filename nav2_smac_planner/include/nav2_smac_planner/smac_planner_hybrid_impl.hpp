@@ -128,6 +128,16 @@ void SmacPlannerHybridT<NodeT>::configure(
     node->declare_or_get_parameter(name + ".max_traversal_cost", 252));
   _search_info.max_traversal_cost_relief_radius = static_cast<float>(
     node->declare_or_get_parameter(name + ".max_traversal_cost_relief_radius", 2.0));
+  _search_info.footprint_clearance_cost = static_cast<float>(
+    node->declare_or_get_parameter(name + ".footprint_clearance_cost", 0.0));
+  _search_info.footprint_clearance_range = static_cast<float>(
+    node->declare_or_get_parameter(name + ".footprint_clearance_range", 0.5));
+  _search_info.footprint_clearance_scaling_factor = static_cast<float>(
+    node->declare_or_get_parameter(name + ".footprint_clearance_scaling_factor", 5.0));
+  _search_info.desired_clearance = static_cast<float>(
+    node->declare_or_get_parameter(name + ".desired_clearance", 0.0));
+  _search_info.desired_clearance_penalty = static_cast<float>(
+    node->declare_or_get_parameter(name + ".desired_clearance_penalty", 10.0));
 
   _analytic_expansion_max_length_m =
     node->declare_or_get_parameter(name + ".analytic_expansion_max_length", 3.0);

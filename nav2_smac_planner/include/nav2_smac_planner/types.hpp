@@ -59,6 +59,11 @@ struct SearchInfo
   bool use_quadratic_cost_penalty{false};
   float max_traversal_cost{MAX_NON_OBSTACLE_COST};
   float max_traversal_cost_relief_radius{2.0};
+  float footprint_clearance_cost{0.0};  // 0 to disable
+  float footprint_clearance_range{0.5};
+  float footprint_clearance_scaling_factor{5.0};
+  float desired_clearance{0.0};  // 0 to disable
+  float desired_clearance_penalty{10.0};
 };
 
 /**
