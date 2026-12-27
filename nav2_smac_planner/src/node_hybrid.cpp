@@ -190,6 +190,10 @@ void HybridMotionTable::initReedsShepp(
   use_quadratic_cost_penalty = search_info.use_quadratic_cost_penalty;
   rotation_penalty = search_info.rotation_penalty;
   rotation_start_penalty = search_info.rotation_start_penalty;
+  min_rotation_bins = std::clamp(
+    static_cast<unsigned int>(
+      std::lround(search_info.min_rotation_angle * num_angle_quantization_in / (2.0 * M_PI))),
+    1u, std::max(1u, num_angle_quantization_in / 2u - 1u));
 
   // if nothing changed, no need to re-compute primitives
   if (num_angle_quantization_in == num_angle_quantization &&
@@ -424,9 +428,11 @@ float NodeHybrid::getTraversalCost(const NodePtr & child)
   if (child->getMotionPrimitiveIndex() >= rotation_index) {
     const float cost_factor = _ctx->motion_table.use_quadratic_cost_penalty ?
       normalized_cost * normalized_cost : normalized_cost;
-    return (is_rotation ? 0.0f : _ctx->motion_table.rotation_start_penalty) +
-           _ctx->motion_table.rotation_penalty *
-           (1.0f + _ctx->motion_table.cost_penalty * cost_factor);
+    const float bin_cost = _ctx->motion_table.rotation_penalty *
+      (1.0f + _ctx->motion_table.cost_penalty * cost_factor);
+    return is_rotation ? bin_cost :
+           _ctx->motion_table.rotation_start_penalty +
+           _ctx->motion_table.min_rotation_bins * bin_cost;
   }
 
   const TurnDirection & child_turn_dir = child->getTurnDirection();
@@ -526,9 +532,23 @@ void NodeHybrid::getNeighbors(
   uint64_t index = 0;
   NodePtr neighbor = nullptr;
   Coordinates initial_node_coords;
-  const MotionPoses motion_projections = _ctx->motion_table.getProjections(this);
+  MotionPoses motion_projections = _ctx->motion_table.getProjections(this);
+  const unsigned int & rotation_index = _ctx->motion_table.rotation_index;
+  const bool is_rotation = getMotionPrimitiveIndex() != std::numeric_limits<unsigned int>::max() &&
+    getMotionPrimitiveIndex() >= rotation_index;
 
   for (unsigned int i = 0; i != motion_projections.size(); i++) {
+    if (i >= rotation_index) {
+      if (is_rotation) {
+        // Continue in the same direction only
+        if (i != getMotionPrimitiveIndex()) {
+          continue;
+        }
+      } else if (!startRotation(motion_projections[i], traverse_unknown, collision_checker)) {
+        continue;
+      }
+    }
+
     index = NodeHybrid::getIndex(
       static_cast<unsigned int>(motion_projections[i]._x),
       static_cast<unsigned int>(motion_projections[i]._y),
@@ -554,6 +574,30 @@ void NodeHybrid::getNeighbors(
   }
 }
 
+bool NodeHybrid::startRotation(
+  MotionPose & projection, const bool & traverse_unknown,
+  GridCollisionChecker * collision_checker) const
+{
+  // Smaller changes of heading are left to driving. As nodes, they would occupy the cells of
+  // poses that differ by less than a cell, which can be the only way through narrow spaces
+  const float & num_bins = _ctx->motion_table.num_angle_quantization_float;
+  const float step = projection._turn_dir == TurnDirection::LEFT ? 1.0f : -1.0f;
+  for (unsigned int bin = 1; bin < _ctx->motion_table.min_rotation_bins; ++bin) {
+    if (collision_checker->inCollision(
+        projection._x, projection._y, projection._theta, traverse_unknown))
+    {
+      return false;
+    }
+    projection._theta += step;
+    if (projection._theta < 0.0f) {
+      projection._theta += num_bins;
+    } else if (projection._theta >= num_bins) {
+      projection._theta -= num_bins;
+    }
+  }
+  return true;
+}
+
 bool NodeHybrid::backtracePath(CoordinateVector & path)
 {
   if (!this->parent) {
@@ -566,6 +610,25 @@ bool NodeHybrid::backtracePath(CoordinateVector & path)
     path.push_back(current_node->pose);
     // Convert angle to radians
     path.back().theta = _ctx->motion_table.getAngleFromBin(path.back().theta);
+
+    // Add the headings within the first step of a rotation in place
+    if (_ctx->motion_table.allow_rotation_in_place) {
+      const Coordinates & from = current_node->parent->pose;
+      const Coordinates & to = current_node->pose;
+      const float turn = std::remainder(
+        to.theta - from.theta, _ctx->motion_table.num_angle_quantization_float);
+      const int steps = static_cast<int>(std::lround(std::abs(turn)));
+      if (steps > 1 && std::hypot(to.x - from.x, to.y - from.y) < 1.0f) {
+        const float to_theta = to.theta;
+        for (int i = steps - 1; i > 0; --i) {
+          float theta = to_theta - turn * (steps - i) / steps;
+          theta = std::fmod(
+            theta + _ctx->motion_table.num_angle_quantization_float,
+            _ctx->motion_table.num_angle_quantization_float);
+          path.emplace_back(from.x, from.y, _ctx->motion_table.getAngleFromBin(theta));
+        }
+      }
+    }
     current_node = current_node->parent;
   }
 

@@ -115,6 +115,14 @@ public:
   void setClearanceCost(const SearchInfo & info);
 
   /**
+   * @brief Lowest clearance cost of the footprint centered in a cell, over all of its headings
+   * @param mx Map x coordinate of the cell
+   * @param my Map y coordinate of the cell
+   * @return Lower bound of the cost, 0 without a clearance cost
+   */
+  float getMinClearanceCost(const unsigned int mx, const unsigned int my);
+
+  /**
    * @brief Whether a center cost is non-traversable at a position due to lethal or max cost
    * @param cost Center cost
    * @param x X coordinate
@@ -177,6 +185,11 @@ protected:
   void addClearanceCost(const float & x, const float & y, const float & angle_bin);
 
   /**
+   * @brief Cost of a clearance in meters
+   */
+  float getCostOfClearance(const float clearance) const;
+
+  /**
    * @brief Distance from a cell to the closest lethal cell. Computed on demand by tiles, since a
    * search only visits a small part of large costmaps
    * @return Distance in meters, exact up to the circumscribed radius plus the clearance range
@@ -189,7 +202,7 @@ protected:
   float desired_clearance_{0.0f}, desired_clearance_penalty_{0.0f};
   float cost_penalty_{0.0f};
   bool use_quadratic_cost_penalty_{false};
-  float circumscribed_radius_{0.0f};
+  float inscribed_radius_{0.0f}, circumscribed_radius_{0.0f};
   int tiles_per_row_{0};
   std::vector<std::vector<float>> distance_tiles_;
   std::vector<std::vector<std::pair<float, float>>> footprint_edges_;  // In cells, by angle bin

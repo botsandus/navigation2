@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License. Reserved.
 
+#include <algorithm>
+#include <limits>
+
 #include "nav2_smac_planner/obstacle_heuristic.hpp"
 
 namespace nav2_smac_planner
@@ -222,7 +225,11 @@ bool ObstacleHeuristic::isCellOpen(
       return false;
     }
     cost = static_cast<float>(char_map[idx]);
-    return is_valid(cost, x0, y0);
+    if (!is_valid(cost, x0, y0)) {
+      return false;
+    }
+    cost = std::max(cost, collision_checker_->getMinClearanceCost(x0, y0));
+    return true;
   }
 
   // With downsampling, check if the heuristic cell's window is interior to bypass further checks
@@ -232,7 +239,7 @@ bool ObstacleHeuristic::isCellOpen(
     !collision_checker_->outsideRange(costmap_size_y, y0) &&
     !collision_checker_->outsideRange(costmap_size_y, y0 + scale - 1);
   bool is_open = false;
-  cost = UNKNOWN_COST;
+  cost = std::numeric_limits<float>::max();
   for (unsigned int cy = y0; cy < y0 + scale; ++cy) {
     for (unsigned int cx = x0; cx < x0 + scale; ++cx) {
       if (!interior &&  // Skips interior checks if fully internal
@@ -244,7 +251,8 @@ bool ObstacleHeuristic::isCellOpen(
       const float cell_cost = static_cast<float>(char_map[cy * costmap_size_x + cx]);
       if (is_valid(cell_cost, cx, cy)) {
         is_open = true;
-        cost = std::min(cost, cell_cost);
+        cost = std::min(
+          cost, std::max(cell_cost, collision_checker_->getMinClearanceCost(cx, cy)));
       }
     }
   }

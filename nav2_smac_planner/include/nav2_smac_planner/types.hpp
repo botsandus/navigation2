@@ -47,12 +47,15 @@ struct SearchInfo
   float rotation_penalty{5.0};
   float rotation_start_penalty{0.0};
   bool allow_rotation_in_place{false};
+  float min_rotation_angle{0.785};
+  int heuristic_weight_iterations{-1};  // Negative to disable
   float analytic_expansion_ratio{3.5};
   float analytic_expansion_max_length{60.0};
   float analytic_expansion_max_cost{200.0};
   bool analytic_expansion_max_cost_override{false};
   int analytic_expansion_max_direction_changes{-1};  // Negative for no limit
   bool analytic_expansion_limit_to_goal_cost{false};
+  int analytic_expansion_fallback_iterations{-1};  // Negative to disable
   std::string lattice_filepath;
   bool cache_obstacle_heuristic{false};
   bool allow_reverse_expansion{false};

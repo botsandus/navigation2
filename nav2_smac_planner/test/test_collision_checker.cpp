@@ -21,6 +21,7 @@
 
 #include "gtest/gtest.h"
 #include "nav2_smac_planner/collision_checker.hpp"
+#include "nav2_smac_planner/obstacle_heuristic.hpp"
 
 using namespace nav2_costmap_2d;  // NOLINT
 
@@ -394,10 +395,73 @@ TEST(collision_footprint, test_clearance_cost)
     EXPECT_EQ(cost(114.5f, 0.0f), 0.0f);
   }
 
+  // The lowest cost over the headings is a lower bound, and is not trivial near the wall
+  info.footprint_clearance_cost = 200.0f;
+  checker.setClearanceCost(info);
+  for (unsigned int x = 90; x < 124; ++x) {
+    const float bound = checker.getMinClearanceCost(x, 100);
+    for (float bin = 0.0f; bin < 72.0f; ++bin) {
+      if (!checker.inCollision(x + 0.5f, 100.5f, bin, false)) {
+        EXPECT_LE(bound, checker.getCost() + 0.001f) << "cell " << x << " heading " << bin;
+      }
+    }
+  }
+  EXPECT_GT(checker.getMinClearanceCost(122, 100), 200.0f);
+  EXPECT_EQ(checker.getMinClearanceCost(100, 100), 0.0f);
+  checker.setClearanceCost(nav2_smac_planner::SearchInfo());
+  EXPECT_EQ(checker.getMinClearanceCost(122, 100), 0.0f);
+
   // Follows the costmap from one plan to the next
   costmap_ros->getCostmap()->resetMap(0, 0, 200, 200);
   checker.setClearanceCost(info);
   EXPECT_EQ(cost(118.5f, 0.0f), 0.0f);
+}
+
+TEST(collision_footprint, test_clearance_in_obstacle_heuristic)
+{
+  auto node = std::make_shared<nav2::LifecycleNode>("testClearanceHeuristic");
+  auto costmap_ros = std::make_shared<nav2_costmap_2d::Costmap2DROS>();
+  costmap_ros->on_configure(rclcpp_lifecycle::State());
+  // An aisle that leaves 0.1m on both sides of the footprint
+  nav2_costmap_2d::Costmap2D costmap(200, 100, 0.05, 0.0, 0.0, 0);
+  for (unsigned int x = 0; x < 200; ++x) {
+    for (unsigned int i = 0; i < 4; ++i) {
+      costmap.setCost(x, 43 - i, nav2_costmap_2d::LETHAL_OBSTACLE);
+      costmap.setCost(x, 57 + i, nav2_costmap_2d::LETHAL_OBSTACLE);
+    }
+  }
+  *costmap_ros->getCostmap() = costmap;
+  nav2_costmap_2d::Footprint footprint;
+  for (const auto & [x, y] : std::vector<std::pair<double, double>>{
+    {0.5, 0.25}, {0.5, -0.25}, {-0.5, -0.25}, {-0.5, 0.25}})
+  {
+    geometry_msgs::msg::Point p;
+    p.x = x;
+    p.y = y;
+    footprint.push_back(p);
+  }
+  nav2_smac_planner::GridCollisionChecker checker(costmap_ros, 72, node);
+  checker.setFootprint(footprint, false, 0.0);
+
+  nav2_smac_planner::SearchInfo info;
+  info.cost_penalty = 2.0f;
+  const auto heuristic = [&](const bool downsample) {
+      checker.setClearanceCost(info);
+      nav2_smac_planner::ObstacleHeuristic obstacle_heuristic;
+      obstacle_heuristic.resetObstacleHeuristic(&checker, 20, 50, 180, 50, downsample, false);
+      return obstacle_heuristic.getObstacleHeuristic(
+        nav2_smac_planner::Coordinates(20.0f, 50.0f, 0.0f), info.cost_penalty, false, downsample);
+    };
+
+  for (const bool downsample : {false, true}) {
+    info.desired_clearance = 0.0f;
+    const float distance = heuristic(downsample);
+    EXPECT_NEAR(distance, 160.0f, 5.0f);
+    // At half of the desired clearance, a meter costs 1.5 times the penalty more
+    info.desired_clearance = 0.2f;
+    info.desired_clearance_penalty = 10.0f;
+    EXPECT_NEAR(heuristic(downsample) / distance, 16.0f, 1.0f);
+  }
 }
 
 int main(int argc, char ** argv)

@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_map>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -780,7 +782,7 @@ TEST(NodeHybridTest, test_rotation_in_place)
   nav2_smac_planner::AStarAlgorithm<nav2_smac_planner::NodeHybrid> a_star(
     nav2_smac_planner::MotionModel::REEDS_SHEPP, info);
   a_star.initialize(
-    false, max_iterations, 10, terminal_checking_interval, 120.0, 401, size_theta);
+    false, max_iterations, 10, terminal_checking_interval, 120.0, 41, size_theta);
   nav2_costmap_2d::Costmap2D costmap(100, 100, 0.05, 0.0, 0.0, 0);
   costmap.setCost(50, 50, 126);
   auto costmap_ros = std::make_shared<nav2_costmap_2d::Costmap2DROS>();
@@ -825,14 +827,69 @@ TEST(NodeHybridTest, test_rotation_in_place)
   auto reverse = make(3, TurnDirection::REVERSE);
   auto rotation = make(moves, TurnDirection::LEFT);
   auto rotation2 = make(moves, TurnDirection::LEFT);
-  // Starting costs more than continuing
-  EXPECT_NEAR(forward->getTraversalCost(rotation.get()), 10.5f, 0.001);
+  // Starting costs more than continuing, and is for the minimum angle of 45 degrees
+  EXPECT_NEAR(forward->getTraversalCost(rotation.get()), 10.0f + 9 * 0.5f, 0.001);
   EXPECT_NEAR(rotation->getTraversalCost(rotation2.get()), 0.5f, 0.001);
   // No direction change to pay after a rotation
   EXPECT_LT(rotation->getTraversalCost(reverse.get()), forward->getTraversalCost(reverse.get()));
   // Depends on the cost of the pose
   auto costly = make(moves, TurnDirection::LEFT, 50.0f);
   EXPECT_NEAR(rotation->getTraversalCost(costly.get()), 1.0f, 0.001);
+
+  // Neighbors: the start of a rotation turns by the minimum angle, then continues by a bin
+  std::unordered_map<uint64_t, std::unique_ptr<nav2_smac_planner::NodeHybrid>> graph;
+  std::function<bool(const uint64_t &, nav2_smac_planner::NodeHybrid * &)> getter =
+    [&](const uint64_t & index, nav2_smac_planner::NodeHybrid * & neighbor) {
+      auto & entry = graph[index];
+      if (!entry) {
+        entry = std::make_unique<nav2_smac_planner::NodeHybrid>(index, ctx);
+      }
+      neighbor = entry.get();
+      return true;
+    };
+  const auto rotations = [&](nav2_smac_planner::NodeHybrid * from) {
+      graph.clear();
+      nav2_smac_planner::NodeHybrid::NodeVector neighbors;
+      from->getNeighbors(getter, &checker, false, neighbors);
+      std::vector<float> headings;
+      for (const auto & neighbor : neighbors) {
+        if (neighbor->getMotionPrimitiveIndex() >= moves) {
+          EXPECT_EQ(neighbor->pose.x, from->pose.x);
+          EXPECT_EQ(neighbor->pose.y, from->pose.y);
+          headings.push_back(neighbor->pose.theta);
+        }
+      }
+      return headings;
+    };
+  EXPECT_EQ(rotations(forward.get()), (std::vector<float>{9.0f, 63.0f}));
+  EXPECT_EQ(rotations(rotation.get()), (std::vector<float>{1.0f}));
+
+  // The headings within the first step are in the path
+  auto turned = make(moves, TurnDirection::RIGHT);
+  turned->pose.theta = 63.0f;
+  turned->parent = forward.get();
+  nav2_smac_planner::NodeHybrid::CoordinateVector path;
+  ASSERT_TRUE(turned->backtracePath(path));
+  ASSERT_EQ(path.size(), 10u);
+  for (unsigned int i = 0; i < path.size(); ++i) {
+    EXPECT_NEAR(path[i].theta, ctx->motion_table.getAngleFromBin((63 + i) % 72), 0.001);
+  }
+
+  // Not when the footprint does not fit at a heading on the way: a long robot along a wall
+  nav2_costmap_2d::Footprint footprint;
+  for (const auto & [x, y] : std::vector<std::pair<double, double>>{
+    {0.6, 0.1}, {0.6, -0.1}, {-0.6, -0.1}, {-0.6, 0.1}})
+  {
+    geometry_msgs::msg::Point p;
+    p.x = x;
+    p.y = y;
+    footprint.push_back(p);
+  }
+  checker.setFootprint(footprint, false, 0.0);
+  EXPECT_EQ(rotations(forward.get()).size(), 2u);
+  costmap_ros->getCostmap()->setCost(41, 54, nav2_costmap_2d::LETHAL_OBSTACLE);
+  EXPECT_FALSE(checker.inCollision(30.0f, 50.0f, 9.0f, false));
+  EXPECT_EQ(rotations(forward.get()), (std::vector<float>{63.0f}));
 }
 
 TEST(NodeHybridTest, backtrace_preserves_fractional_headings)

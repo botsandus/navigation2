@@ -21,6 +21,7 @@
 #include <ompl/config.h>
 
 #include <functional>
+#include <limits>
 #include <list>
 #include <memory>
 #include <string>
@@ -175,6 +176,23 @@ public:
     const AnalyticExpansionNodes & expanded_nodes);
 
   /**
+   * @brief Whether a collision-free expansion was found that is over the limits of its cost or
+   * direction changes
+   */
+  bool hasFallback() const {return _fallback_node != nullptr;}
+
+  /**
+   * @brief Use the fallback, for when the search does not find a better way to the goal
+   * @return Node pointer to goal node if there is a fallback, else nullptr
+   */
+  NodePtr takeFallback();
+
+  /**
+   * @brief Forget the fallback, for a new search
+   */
+  void clearFallback();
+
+  /**
     * @brief Counts the number of direction changes in a Reeds-Shepp path
     * @param path The Reeds-Shepp path to count direction changes in
     * @return The number of direction changes in the path
@@ -193,6 +211,22 @@ public:
   void cleanNode(const NodePtr & nodes);
 
 protected:
+  /**
+   * @brief Keep the cheapest path to a goal through this node as the fallback, regardless of the
+   * limits on its cost and direction changes
+   * @param node The node to start the analytic path from
+   * @param goals Goal nodes to plan to
+   * @param getter The function object that gets valid nodes from the graph
+   */
+  void updateFallback(
+    const NodePtr & node, const NodeVector & goals, const NodeGetter & getter);
+
+  NodePtr _fallback_node{nullptr};
+  NodePtr _fallback_goal{nullptr};
+  AnalyticExpansionNodes _fallback_expansion;
+  float _fallback_cost{std::numeric_limits<float>::max()};
+  bool _ignore_limits{false};
+  bool _over_limits{false};
   MotionModel _motion_model;
   SearchInfo _search_info;
   bool _traverse_unknown;

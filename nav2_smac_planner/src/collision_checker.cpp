@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "nav2_costmap_2d/footprint.hpp"
 #include "nav2_smac_planner/collision_checker.hpp"
 
 namespace nav2_smac_planner
@@ -226,11 +227,9 @@ void GridCollisionChecker::setClearanceCost(const SearchInfo & info)
   tiles_per_row_ = costmap_->getSizeInCellsX() / TILE_SIZE + 1;
   distance_tiles_.resize(tiles_per_row_ * (costmap_->getSizeInCellsY() / TILE_SIZE + 1));
 
-  circumscribed_radius_ = 0.0f;
-  for (const auto & point : unoriented_footprint_) {
-    circumscribed_radius_ = std::max(
-      circumscribed_radius_, static_cast<float>(std::hypot(point.x, point.y)));
-  }
+  const auto radii = nav2_costmap_2d::calculateMinAndMaxDistances(unoriented_footprint_);
+  inscribed_radius_ = static_cast<float>(radii.first);
+  circumscribed_radius_ = static_cast<float>(radii.second);
 
   // Points along the edges of the footprint for each angle bin, relative to the center
   constexpr double spacing = 0.15;
@@ -273,21 +272,36 @@ void GridCollisionChecker::addClearanceCost(
     }
   }
 
+  center_cost_ = std::max(center_cost_, getCostOfClearance(clearance));
+}
+
+float GridCollisionChecker::getMinClearanceCost(const unsigned int mx, const unsigned int my)
+{
+  if (!use_clearance_cost_) {
+    return 0.0f;
+  }
+
+  // The footprint contains its inscribed circle, so no heading has more clearance than the circle
+  const float clearance = getObstacleDistance(mx, my) - inscribed_radius_;
+  return clearance < clearance_range_ ? getCostOfClearance(std::max(clearance, 0.0f)) : 0.0f;
+}
+
+float GridCollisionChecker::getCostOfClearance(const float clearance) const
+{
   // Exponential decay from contact, down to 0 at the end of the range
   const float end = std::exp(-clearance_scaling_factor_ * clearance_range_);
-  center_cost_ = std::max(
-    center_cost_, clearance_cost_ *
-    (std::exp(-clearance_scaling_factor_ * clearance) - end) / (1.0f - end));
+  float cost = clearance_cost_ *
+    (std::exp(-clearance_scaling_factor_ * clearance) - end) / (1.0f - end);
 
   // Under the desired clearance, a meter costs as much as `penalty` additional meters in free
   // space, rising to twice that at contact. Inverts how the traversal cost uses the cost
   if (clearance < desired_clearance_ && cost_penalty_ > 0.0f) {
     const float extra =
       desired_clearance_penalty_ * (2.0f - clearance / desired_clearance_) / cost_penalty_;
-    center_cost_ = std::max(
-      center_cost_,
-      MAX_NON_OBSTACLE_COST * (use_quadratic_cost_penalty_ ? std::sqrt(extra) : extra));
+    cost = std::max(
+      cost, MAX_NON_OBSTACLE_COST * (use_quadratic_cost_penalty_ ? std::sqrt(extra) : extra));
   }
+  return cost;
 }
 
 float GridCollisionChecker::getObstacleDistance(const int x, const int y)

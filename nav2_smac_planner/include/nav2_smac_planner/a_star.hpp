@@ -259,6 +259,11 @@ protected:
   inline bool getClosestPathWithinTolerance(CoordinateVector & path);
 
   /**
+   * @brief Increase the weight of the heuristic, and the priorities of the open set with it
+   */
+  inline void increaseHeuristicWeight();
+
+  /**
    * @brief Clear heuristic queue of nodes to search
    */
   inline void clearQueue();
@@ -310,6 +315,7 @@ protected:
   GoalManagerT _goal_manager;
   Graph _graph;
   NodeQueue _queue;
+  float _heuristic_weight{1.0f};
 
   MotionModel _motion_model;
   NodeHeuristicPair _best_heuristic_node;
