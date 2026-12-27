@@ -369,35 +369,33 @@ TEST(collision_footprint, test_clearance_cost)
   checker.setClearanceCost(info);
   EXPECT_EQ(cost(118.5f, 0.0f), 0.0f);
 
-  info.footprint_clearance_cost = 200.0f;
-  checker.setClearanceCost(info);
-  // Facing the wall, the front is at cell 128.5: 2 cells away, then further
-  const float end = std::exp(-5.0f * 0.5f);
-  EXPECT_NEAR(cost(118.5f, 0.0f), 200.0f * (std::exp(-0.5f) - end) / (1.0f - end), 0.1);
-  EXPECT_LT(cost(115.5f, 0.0f), cost(118.5f, 0.0f));
-  // Parallel to the wall from the same center there is more room
-  EXPECT_LT(cost(118.5f, 18.0f), cost(118.5f, 0.0f));
-  // Out of range
-  EXPECT_EQ(cost(100.5f, 0.0f), 0.0f);
-  // The last heading bin wraps around
-  EXPECT_NEAR(cost(118.5f, 71.9f), cost(118.5f, 0.0f), 0.001);
-
-  // A desired clearance only matters below it, and its penalty is in meters
-  info.footprint_clearance_cost = 0.0f;
+  // Facing the wall, the front is at cell 128.5: 2 cells away, half of the desired clearance.
+  // The penalty is in meters, from the penalty at the desired clearance to twice that at contact
   info.desired_clearance = 0.2f;
   info.desired_clearance_penalty = 10.0f;
   info.cost_penalty = 2.0f;
   for (const bool quadratic : {false, true}) {
     info.use_quadratic_cost_penalty = quadratic;
     checker.setClearanceCost(info);
-    const float normalized = cost(118.5f, 0.0f) / 252.0f;  // Half of the desired clearance
+    const float normalized = cost(118.5f, 0.0f) / 252.0f;
     EXPECT_NEAR(2.0f * normalized * (quadratic ? normalized : 1.0f), 15.0f, 0.01);
+    // None from the desired clearance on
     EXPECT_EQ(cost(114.5f, 0.0f), 0.0f);
+    EXPECT_EQ(cost(100.5f, 0.0f), 0.0f);
+    // Parallel to the wall from the same center there is more room
+    EXPECT_EQ(cost(118.5f, 18.0f), 0.0f);
+    // The last heading bin wraps around
+    EXPECT_NEAR(cost(118.5f, 71.9f), cost(118.5f, 0.0f), 0.001);
+  }
+
+  // A corner pointing at the wall is found from any center, despite the rounding to cells
+  const float corner_x = 0.5f * std::cos(7 * M_PI / 36) + 0.25f * std::sin(7 * M_PI / 36);
+  for (float x = 114.0f; x < 118.0f; x += 0.05f) {
+    const bool under = std::floor(x + corner_x / 0.05f) > 126.0f;
+    EXPECT_EQ(cost(x, 65.0f) > 0.0f, under) << "center " << x;
   }
 
   // The lowest cost over the headings is a lower bound, and is not trivial near the wall
-  info.footprint_clearance_cost = 200.0f;
-  checker.setClearanceCost(info);
   for (unsigned int x = 90; x < 124; ++x) {
     const float bound = checker.getMinClearanceCost(x, 100);
     for (float bin = 0.0f; bin < 72.0f; ++bin) {

@@ -891,7 +891,7 @@ TEST(AStarTest, test_analytic_expansion_fallback)
   EXPECT_EQ(disabled.takeFallback(), nullptr);
 
   // Still rejected, but the cheapest one is kept
-  info.analytic_expansion_fallback_iterations = 10;
+  info.desired_clearance = 0.2f;
   auto expander = create();
   for (Node * from : {near, expensive, cheap, near}) {
     EXPECT_EQ(attempt(expander, from), nullptr);
@@ -961,6 +961,12 @@ TEST(AStarTest, test_heuristic_weight_iterations)
       return last;
     };
 
+  // Off without a desired clearance
+  info.heuristic_weight_iterations = 500;
+  EXPECT_GT(iterations(), 2000);
+
+  info.desired_clearance = 0.2f;
+  info.heuristic_weight_iterations = 1000000;
   const int without = iterations();
   EXPECT_GT(without, 2000);
   info.heuristic_weight_iterations = 500;

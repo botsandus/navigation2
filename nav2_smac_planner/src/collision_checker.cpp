@@ -210,15 +210,12 @@ void GridCollisionChecker::setMaxCost(
 void GridCollisionChecker::setClearanceCost(const SearchInfo & info)
 {
   distance_tiles_.clear();
-  use_clearance_cost_ = !footprint_is_radius_ &&
-    (info.footprint_clearance_cost > 0.0f || info.desired_clearance > 0.0f);
+  use_clearance_cost_ = !footprint_is_radius_ && info.desired_clearance > 0.0f &&
+    info.desired_clearance_penalty > 0.0f && info.cost_penalty > 0.0f;
   if (!use_clearance_cost_) {
     return;
   }
 
-  clearance_cost_ = info.footprint_clearance_cost;
-  clearance_range_ = std::max(info.footprint_clearance_range, info.desired_clearance);
-  clearance_scaling_factor_ = info.footprint_clearance_scaling_factor;
   desired_clearance_ = info.desired_clearance;
   desired_clearance_penalty_ = info.desired_clearance_penalty;
   cost_penalty_ = info.cost_penalty;
@@ -229,7 +226,9 @@ void GridCollisionChecker::setClearanceCost(const SearchInfo & info)
 
   const auto radii = nav2_costmap_2d::calculateMinAndMaxDistances(unoriented_footprint_);
   inscribed_radius_ = static_cast<float>(radii.first);
-  circumscribed_radius_ = static_cast<float>(radii.second);
+  // Distances are between cells: up to a cell off at both the center and the edge
+  max_distance_ = static_cast<float>(radii.second + 2.0 * costmap_->getResolution()) +
+    desired_clearance_;
 
   // Points along the edges of the footprint for each angle bin, relative to the center
   constexpr double spacing = 0.15;
@@ -257,13 +256,13 @@ void GridCollisionChecker::addClearanceCost(
 {
   // Skip the footprint when the center is too far from any obstacle for it to matter
   if (getObstacleDistance(static_cast<int>(x), static_cast<int>(y)) >=
-    circumscribed_radius_ + clearance_range_)
+    max_distance_)
   {
     return;
   }
 
   const int size_x = costmap_->getSizeInCellsX(), size_y = costmap_->getSizeInCellsY();
-  float clearance = clearance_range_;
+  float clearance = desired_clearance_;
   const size_t bin = static_cast<size_t>(angle_bin + 0.5f) % footprint_edges_.size();
   for (const auto & [dx, dy] : footprint_edges_[bin]) {
     const int px = static_cast<int>(x + dx), py = static_cast<int>(y + dy);
@@ -272,7 +271,9 @@ void GridCollisionChecker::addClearanceCost(
     }
   }
 
-  center_cost_ = std::max(center_cost_, getCostOfClearance(clearance));
+  if (clearance < desired_clearance_) {
+    center_cost_ = std::max(center_cost_, getCostOfClearance(clearance));
+  }
 }
 
 float GridCollisionChecker::getMinClearanceCost(const unsigned int mx, const unsigned int my)
@@ -283,25 +284,16 @@ float GridCollisionChecker::getMinClearanceCost(const unsigned int mx, const uns
 
   // The footprint contains its inscribed circle, so no heading has more clearance than the circle
   const float clearance = getObstacleDistance(mx, my) - inscribed_radius_;
-  return clearance < clearance_range_ ? getCostOfClearance(std::max(clearance, 0.0f)) : 0.0f;
+  return clearance < desired_clearance_ ? getCostOfClearance(std::max(clearance, 0.0f)) : 0.0f;
 }
 
 float GridCollisionChecker::getCostOfClearance(const float clearance) const
 {
-  // Exponential decay from contact, down to 0 at the end of the range
-  const float end = std::exp(-clearance_scaling_factor_ * clearance_range_);
-  float cost = clearance_cost_ *
-    (std::exp(-clearance_scaling_factor_ * clearance) - end) / (1.0f - end);
-
   // Under the desired clearance, a meter costs as much as `penalty` additional meters in free
   // space, rising to twice that at contact. Inverts how the traversal cost uses the cost
-  if (clearance < desired_clearance_ && cost_penalty_ > 0.0f) {
-    const float extra =
-      desired_clearance_penalty_ * (2.0f - clearance / desired_clearance_) / cost_penalty_;
-    cost = std::max(
-      cost, MAX_NON_OBSTACLE_COST * (use_quadratic_cost_penalty_ ? std::sqrt(extra) : extra));
-  }
-  return cost;
+  const float extra =
+    desired_clearance_penalty_ * (2.0f - clearance / desired_clearance_) / cost_penalty_;
+  return MAX_NON_OBSTACLE_COST * (use_quadratic_cost_penalty_ ? std::sqrt(extra) : extra);
 }
 
 float GridCollisionChecker::getObstacleDistance(const int x, const int y)
@@ -312,7 +304,7 @@ float GridCollisionChecker::getObstacleDistance(const int x, const int y)
     const int size_x = costmap_->getSizeInCellsX(), size_y = costmap_->getSizeInCellsY();
     // Include the obstacles around the tile that are close enough to matter
     const int margin =
-      static_cast<int>(std::ceil((circumscribed_radius_ + clearance_range_) / resolution)) + 1;
+      static_cast<int>(std::ceil(max_distance_ / resolution)) + 1;
     const int size = TILE_SIZE + 2 * margin;
     const int x0 = x / TILE_SIZE * TILE_SIZE - margin;
     const int y0 = y / TILE_SIZE * TILE_SIZE - margin;

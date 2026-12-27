@@ -426,7 +426,7 @@ bool AStarAlgorithm<NodeT>::createPath(
     iterations++;
 
     // Search more directly towards the goal the longer it takes
-    if (_search_info.heuristic_weight_iterations > 0 &&
+    if (_search_info.desired_clearance > 0.0f &&
       iterations % _search_info.heuristic_weight_iterations == 0)
     {
       increaseHeuristicWeight();

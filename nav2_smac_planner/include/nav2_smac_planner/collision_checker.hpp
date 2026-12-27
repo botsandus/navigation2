@@ -192,17 +192,17 @@ protected:
   /**
    * @brief Distance from a cell to the closest lethal cell. Computed on demand by tiles, since a
    * search only visits a small part of large costmaps
-   * @return Distance in meters, exact up to the circumscribed radius plus the clearance range
+   * @return Distance in meters, exact up to max_distance_
    */
   float getObstacleDistance(const int x, const int y);
 
   static constexpr int TILE_SIZE = 64;
   bool use_clearance_cost_{false};
-  float clearance_cost_{0.0f}, clearance_range_{0.0f}, clearance_scaling_factor_{0.0f};
   float desired_clearance_{0.0f}, desired_clearance_penalty_{0.0f};
   float cost_penalty_{0.0f};
   bool use_quadratic_cost_penalty_{false};
-  float inscribed_radius_{0.0f}, circumscribed_radius_{0.0f};
+  float inscribed_radius_{0.0f};
+  float max_distance_{0.0f};  // Of the center to obstacles, clearance is no issue beyond
   int tiles_per_row_{0};
   std::vector<std::vector<float>> distance_tiles_;
   std::vector<std::vector<std::pair<float, float>>> footprint_edges_;  // In cells, by angle bin

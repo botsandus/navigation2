@@ -83,7 +83,7 @@ typename AnalyticExpansion<NodeT>::NodePtr AnalyticExpansion<NodeT>::tryAnalytic
       float current_best_score = std::numeric_limits<float>::max();
 
       float distance = current_node->getHeuristicCost(node_coords, goals_coords);
-      if (_search_info.footprint_clearance_cost > 0.0f || _search_info.desired_clearance > 0.0f) {
+      if (_search_info.desired_clearance > 0.0f) {
         // With the cost of the clearance, the heuristic is much more than the distance near
         // obstacles, which would leave most of the possible expansions out
         distance = std::numeric_limits<float>::max();
@@ -132,9 +132,7 @@ typename AnalyticExpansion<NodeT>::NodePtr AnalyticExpansion<NodeT>::tryAnalytic
           }
         }
 
-        if (!found_valid_expansion && _over_limits &&
-          _search_info.analytic_expansion_fallback_iterations >= 0)
-        {
+        if (!found_valid_expansion && _over_limits && _search_info.useAnalyticExpansionFallback()) {
           updateFallback(current_node, coarse_check_goals, getter);
         }
 
@@ -327,15 +325,7 @@ typename AnalyticExpansion<NodeT>::AnalyticExpansionNodes AnalyticExpansion<Node
           }
         }
 
-        // (3) When the goal itself is in higher cost space, do not cost more on the way to it.
-        // The last interval is the goal, the tolerance is for differences between neighbor cells
-        if (_search_info.analytic_expansion_limit_to_goal_cost &&
-          *max_cost_it > std::max(max_cost, 1.03f * node_costs.back()))
-        {
-          failure = true;
-        }
-
-        // (4) Handle exception: there may be no other option close to goal
+        // (3) Handle exception: there may be no other option close to goal
         // if max cost is set too low (optional)
         if (failure) {
           if (d < 2.0f * M_PI * _ctx->motion_table.min_turning_radius &&
