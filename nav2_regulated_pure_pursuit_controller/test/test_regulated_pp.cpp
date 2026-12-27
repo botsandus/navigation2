@@ -743,7 +743,7 @@ TEST(RegulatedPurePursuitTest, testPathObstructed)
   auto ctrl = std::make_shared<BasicAPIRPP>();
   auto node = std::make_shared<nav2::LifecycleNode>("testRPP");
   std::string name = "PathFollower";
-  auto tf = std::make_shared<tf2_ros::Buffer>(node->get_clock());
+  auto transform_manager = nav2::create_transform_manager(node);
   auto costmap = std::make_shared<nav2_costmap_2d::Costmap2DROS>("fake_costmap");
   rclcpp_lifecycle::State state;
   costmap->on_configure(state);
@@ -753,7 +753,7 @@ TEST(RegulatedPurePursuitTest, testPathObstructed)
   nav2::declare_parameter_if_not_declared(
     node, name + ".min_distance_to_path_obstacle", rclcpp::ParameterValue(1.0));
 
-  ctrl->configure(node, name, tf, costmap);
+  ctrl->configure(node, name, transform_manager, costmap);
   ctrl->activate();
 
   auto * raw_costmap = costmap->getCostmap();
