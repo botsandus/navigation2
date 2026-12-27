@@ -108,8 +108,6 @@ void SmacPlannerLatticeT<NodeT>::configure(
     node->declare_or_get_parameter(name + ".analytic_expansion_max_cost", 200.0);
   _search_info.analytic_expansion_max_cost_override =
     node->declare_or_get_parameter(name + ".analytic_expansion_max_cost_override", false);
-  _search_info.analytic_expansion_max_direction_changes =
-    node->declare_or_get_parameter(name + ".analytic_expansion_max_direction_changes", -1);
   _analytic_expansion_max_length_m =
     node->declare_or_get_parameter(name + ".analytic_expansion_max_length", 3.0);
   _search_info.use_quadratic_cost_penalty =
@@ -120,10 +118,6 @@ void SmacPlannerLatticeT<NodeT>::configure(
     node->declare_or_get_parameter(name + ".max_traversal_cost", 252));
   _search_info.max_traversal_cost_relief_radius = static_cast<float>(
     node->declare_or_get_parameter(name + ".max_traversal_cost_relief_radius", 2.0));
-  _search_info.desired_clearance = static_cast<float>(
-    node->declare_or_get_parameter(name + ".desired_clearance", 0.0));
-  _search_info.desired_clearance_penalty = static_cast<float>(
-    node->declare_or_get_parameter(name + ".desired_clearance_penalty", 5.0));
 
   _max_planning_time = node->declare_or_get_parameter(name + ".max_planning_time", 5.0);
   _lookup_table_size = node->declare_or_get_parameter(name + ".lookup_table_size", 20.0);

@@ -82,16 +82,9 @@ typename AnalyticExpansion<NodeT>::NodePtr AnalyticExpansion<NodeT>::tryAnalytic
       NodePtr current_best_node = nullptr;
       float current_best_score = std::numeric_limits<float>::max();
 
-      float distance = current_node->getHeuristicCost(node_coords, goals_coords);
-      if (_search_info.desired_clearance > 0.0f) {
-        // With the cost of the clearance, the heuristic is much more than the distance near
-        // obstacles, which would leave most of the possible expansions out
-        distance = std::numeric_limits<float>::max();
-        for (const auto & goal : goals_coords) {
-          distance = std::min(distance, std::hypot(goal.x - node_coords.x, goal.y - node_coords.y));
-        }
-      }
-      closest_distance = std::min(closest_distance, static_cast<int>(distance));
+      closest_distance = std::min(
+        closest_distance,
+        static_cast<int>(current_node->getHeuristicCost(node_coords, goals_coords)));
       // We want to expand at a rate of d/expansion_ratio,
       // but check to see if we are so close that we would be expanding every iteration
       // If so, limit it to the expansion ratio (rounded up)

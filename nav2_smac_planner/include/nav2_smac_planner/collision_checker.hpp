@@ -115,14 +115,6 @@ public:
   void setClearanceCost(const SearchInfo & info);
 
   /**
-   * @brief Lowest clearance cost of the footprint centered in a cell, over all of its headings
-   * @param mx Map x coordinate of the cell
-   * @param my Map y coordinate of the cell
-   * @return Lower bound of the cost, 0 without a clearance cost
-   */
-  float getMinClearanceCost(const unsigned int mx, const unsigned int my);
-
-  /**
    * @brief Whether a center cost is non-traversable at a position due to lethal or max cost
    * @param cost Center cost
    * @param x X coordinate
@@ -201,7 +193,6 @@ protected:
   float desired_clearance_{0.0f}, desired_clearance_penalty_{0.0f};
   float cost_penalty_{0.0f};
   bool use_quadratic_cost_penalty_{false};
-  float inscribed_radius_{0.0f};
   float max_distance_{0.0f};  // Of the center to obstacles, clearance is no issue beyond
   int tiles_per_row_{0};
   std::vector<std::vector<float>> distance_tiles_;

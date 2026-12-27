@@ -225,7 +225,6 @@ void GridCollisionChecker::setClearanceCost(const SearchInfo & info)
   distance_tiles_.resize(tiles_per_row_ * (costmap_->getSizeInCellsY() / TILE_SIZE + 1));
 
   const auto radii = nav2_costmap_2d::calculateMinAndMaxDistances(unoriented_footprint_);
-  inscribed_radius_ = static_cast<float>(radii.first);
   // Distances are between cells: up to a cell off at both the center and the edge
   max_distance_ = static_cast<float>(radii.second + 2.0 * costmap_->getResolution()) +
     desired_clearance_;
@@ -274,17 +273,6 @@ void GridCollisionChecker::addClearanceCost(
   if (clearance < desired_clearance_) {
     center_cost_ = std::max(center_cost_, getCostOfClearance(clearance));
   }
-}
-
-float GridCollisionChecker::getMinClearanceCost(const unsigned int mx, const unsigned int my)
-{
-  if (!use_clearance_cost_) {
-    return 0.0f;
-  }
-
-  // The footprint contains its inscribed circle, so no heading has more clearance than the circle
-  const float clearance = getObstacleDistance(mx, my) - inscribed_radius_;
-  return clearance < desired_clearance_ ? getCostOfClearance(std::max(clearance, 0.0f)) : 0.0f;
 }
 
 float GridCollisionChecker::getCostOfClearance(const float clearance) const
