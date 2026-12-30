@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_map>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -761,6 +763,133 @@ TEST(NodeHybridTest, test_node_reeds_neighbors)
 
   // should be empty since totally invalid
   EXPECT_EQ(neighbors.size(), 0u);
+}
+
+TEST(NodeHybridTest, test_rotation_in_place)
+{
+  nav2_smac_planner::SearchInfo info;
+  info.minimum_turning_radius = 8;
+  info.cost_penalty = 2.0;
+  info.direction_change_penalty = 5.0;
+  info.reverse_penalty = 1.0;
+  info.retrospective_penalty = 0.0;
+  info.rotation_penalty = 0.5;
+  info.rotation_start_penalty = 10.0;
+  const unsigned int size_theta = 72;
+  int max_iterations = 10000;
+  int terminal_checking_interval = 5000;
+  auto lnode = std::make_shared<nav2::LifecycleNode>("test");
+  nav2_smac_planner::AStarAlgorithm<nav2_smac_planner::NodeHybrid> a_star(
+    nav2_smac_planner::MotionModel::REEDS_SHEPP, info);
+  a_star.initialize(
+    false, max_iterations, 10, terminal_checking_interval, 120.0, 41, size_theta);
+  nav2_costmap_2d::Costmap2D costmap(100, 100, 0.05, 0.0, 0.0, 0);
+  costmap.setCost(50, 50, 126);
+  auto costmap_ros = std::make_shared<nav2_costmap_2d::Costmap2DROS>();
+  costmap_ros->on_configure(rclcpp_lifecycle::State());
+  *costmap_ros->getCostmap() = costmap;
+  nav2_smac_planner::GridCollisionChecker checker(costmap_ros, 72, lnode);
+  checker.setFootprint(nav2_costmap_2d::Footprint(), true, 0.0);
+  a_star.setCollisionChecker(&checker);
+  auto ctx = a_star.getContext();
+  const auto init = [&]() {
+      unsigned int size_x = 100, size_y = 100, num_bins = size_theta;
+      nav2_smac_planner::NodeHybrid::initMotionModel(
+        ctx, nav2_smac_planner::MotionModel::REEDS_SHEPP, size_x, size_y, num_bins, info);
+    };
+
+  const unsigned int moves = ctx->motion_table.projections.size();
+  EXPECT_EQ(ctx->motion_table.rotation_index, std::numeric_limits<unsigned int>::max());
+
+  // Enabling it is picked up although nothing else changes
+  info.allow_rotation_in_place = true;
+  init();
+  ASSERT_EQ(ctx->motion_table.projections.size(), moves + 2);
+  ASSERT_EQ(ctx->motion_table.rotation_index, moves);
+
+  nav2_smac_planner::NodeHybrid node(0, ctx);
+  node.pose = nav2_smac_planner::NodeHybrid::Coordinates(50.0, 50.0, 0.0);
+  const auto poses = ctx->motion_table.getProjections(&node);
+  EXPECT_EQ(poses[moves]._x, 50.0f);
+  EXPECT_EQ(poses[moves]._y, 50.0f);
+  EXPECT_EQ(poses[moves]._theta, 1.0f);
+  EXPECT_EQ(poses[moves + 1]._theta, 71.0f);
+
+  using nav2_smac_planner::TurnDirection;
+  const auto make = [&](unsigned int primitive, TurnDirection direction, float x = 30.0f) {
+      auto n = std::make_unique<nav2_smac_planner::NodeHybrid>(1, ctx);
+      n->pose = nav2_smac_planner::NodeHybrid::Coordinates(x, 50.0, 0.0);
+      n->setMotionPrimitiveIndex(primitive, direction);
+      EXPECT_TRUE(n->isNodeValid(false, &checker));
+      return n;
+    };
+  auto forward = make(0, TurnDirection::FORWARD);
+  auto reverse = make(3, TurnDirection::REVERSE);
+  auto rotation = make(moves, TurnDirection::LEFT);
+  auto rotation2 = make(moves, TurnDirection::LEFT);
+  // Starting costs more than continuing, and is for the minimum angle of 45 degrees
+  EXPECT_NEAR(forward->getTraversalCost(rotation.get()), 10.0f + 9 * 0.5f, 0.001);
+  EXPECT_NEAR(rotation->getTraversalCost(rotation2.get()), 0.5f, 0.001);
+  // No direction change to pay after a rotation
+  EXPECT_LT(rotation->getTraversalCost(reverse.get()), forward->getTraversalCost(reverse.get()));
+  // Depends on the cost of the pose
+  auto costly = make(moves, TurnDirection::LEFT, 50.0f);
+  EXPECT_NEAR(rotation->getTraversalCost(costly.get()), 1.0f, 0.001);
+
+  // Neighbors: the start of a rotation turns by the minimum angle, then continues by a bin
+  std::unordered_map<uint64_t, std::unique_ptr<nav2_smac_planner::NodeHybrid>> graph;
+  std::function<bool(const uint64_t &, nav2_smac_planner::NodeHybrid * &)> getter =
+    [&](const uint64_t & index, nav2_smac_planner::NodeHybrid * & neighbor) {
+      auto & entry = graph[index];
+      if (!entry) {
+        entry = std::make_unique<nav2_smac_planner::NodeHybrid>(index, ctx);
+      }
+      neighbor = entry.get();
+      return true;
+    };
+  const auto rotations = [&](nav2_smac_planner::NodeHybrid * from) {
+      graph.clear();
+      nav2_smac_planner::NodeHybrid::NodeVector neighbors;
+      from->getNeighbors(getter, &checker, false, neighbors);
+      std::vector<float> headings;
+      for (const auto & neighbor : neighbors) {
+        if (neighbor->getMotionPrimitiveIndex() >= moves) {
+          EXPECT_EQ(neighbor->pose.x, from->pose.x);
+          EXPECT_EQ(neighbor->pose.y, from->pose.y);
+          headings.push_back(neighbor->pose.theta);
+        }
+      }
+      return headings;
+    };
+  EXPECT_EQ(rotations(forward.get()), (std::vector<float>{9.0f, 63.0f}));
+  EXPECT_EQ(rotations(rotation.get()), (std::vector<float>{1.0f}));
+
+  // The headings within the first step are in the path
+  auto turned = make(moves, TurnDirection::RIGHT);
+  turned->pose.theta = 63.0f;
+  turned->parent = forward.get();
+  nav2_smac_planner::NodeHybrid::CoordinateVector path;
+  ASSERT_TRUE(turned->backtracePath(path));
+  ASSERT_EQ(path.size(), 10u);
+  for (unsigned int i = 0; i < path.size(); ++i) {
+    EXPECT_NEAR(path[i].theta, ctx->motion_table.getAngleFromBin((63 + i) % 72), 0.001);
+  }
+
+  // Not when the footprint does not fit at a heading on the way: a long robot along a wall
+  nav2_costmap_2d::Footprint footprint;
+  for (const auto & [x, y] : std::vector<std::pair<double, double>>{
+    {0.6, 0.1}, {0.6, -0.1}, {-0.6, -0.1}, {-0.6, 0.1}})
+  {
+    geometry_msgs::msg::Point p;
+    p.x = x;
+    p.y = y;
+    footprint.push_back(p);
+  }
+  checker.setFootprint(footprint, false, 0.0);
+  EXPECT_EQ(rotations(forward.get()).size(), 2u);
+  costmap_ros->getCostmap()->setCost(41, 54, nav2_costmap_2d::LETHAL_OBSTACLE);
+  EXPECT_FALSE(checker.inCollision(30.0f, 50.0f, 9.0f, false));
+  EXPECT_EQ(rotations(forward.get()), (std::vector<float>{63.0f}));
 }
 
 TEST(NodeHybridTest, backtrace_preserves_fractional_headings)

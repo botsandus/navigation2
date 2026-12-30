@@ -13,7 +13,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 #include <memory>
 
@@ -331,6 +333,71 @@ TEST(collision_footprint, test_pose_cell_and_bounds)
   EXPECT_TRUE(checker.inCollision(50.0f, 97.0f, 0.0f, false));
   EXPECT_TRUE(checker.inCollision(50u * 100u + 2u, false));
   EXPECT_FALSE(checker.inCollision(50u * 100u + 3u, false));
+}
+
+TEST(collision_footprint, test_clearance_cost)
+{
+  auto node = std::make_shared<nav2::LifecycleNode>("testClearance");
+  nav2_costmap_2d::Costmap2D costmap(200, 200, 0.05, 0.0, 0.0, 0);
+  // Across the border between two tiles of the distance map
+  for (unsigned int y = 0; y < 200; ++y) {
+    costmap.setCost(130, y, nav2_costmap_2d::LETHAL_OBSTACLE);
+  }
+  auto costmap_ros = std::make_shared<nav2_costmap_2d::Costmap2DROS>();
+  costmap_ros->on_configure(rclcpp_lifecycle::State());
+  *costmap_ros->getCostmap() = costmap;
+
+  nav2_costmap_2d::Footprint footprint;
+  for (const auto & [x, y] : std::vector<std::pair<double, double>>{
+    {0.5, 0.25}, {0.5, -0.25}, {-0.5, -0.25}, {-0.5, 0.25}})
+  {
+    geometry_msgs::msg::Point p;
+    p.x = x;
+    p.y = y;
+    footprint.push_back(p);
+  }
+  nav2_smac_planner::GridCollisionChecker checker(costmap_ros, 72, node);
+  checker.setFootprint(footprint, false, 0.0);
+  const auto cost = [&](float x, float bin) {
+      EXPECT_FALSE(checker.inCollision(x, 100.5f, bin, false));
+      return checker.getCost();
+    };
+
+  // Off by default
+  nav2_smac_planner::SearchInfo info;
+  checker.setClearanceCost(info);
+  EXPECT_EQ(cost(118.5f, 0.0f), 0.0f);
+
+  // Facing the wall, the front is at cell 128.5: 2 cells away, half of the desired clearance.
+  // The penalty is in meters, from the penalty at the desired clearance to twice that at contact
+  info.desired_clearance = 0.2f;
+  info.desired_clearance_penalty = 10.0f;
+  info.cost_penalty = 2.0f;
+  for (const bool quadratic : {false, true}) {
+    info.use_quadratic_cost_penalty = quadratic;
+    checker.setClearanceCost(info);
+    const float normalized = cost(118.5f, 0.0f) / 252.0f;
+    EXPECT_NEAR(2.0f * normalized * (quadratic ? normalized : 1.0f), 15.0f, 0.01);
+    // None from the desired clearance on
+    EXPECT_EQ(cost(114.5f, 0.0f), 0.0f);
+    EXPECT_EQ(cost(100.5f, 0.0f), 0.0f);
+    // Parallel to the wall from the same center there is more room
+    EXPECT_EQ(cost(118.5f, 18.0f), 0.0f);
+    // The last heading bin wraps around
+    EXPECT_NEAR(cost(118.5f, 71.9f), cost(118.5f, 0.0f), 0.001);
+  }
+
+  // A corner pointing at the wall is found from any center, despite the rounding to cells
+  const float corner_x = 0.5f * std::cos(7 * M_PI / 36) + 0.25f * std::sin(7 * M_PI / 36);
+  for (float x = 114.0f; x < 118.0f; x += 0.05f) {
+    const bool under = std::floor(x + corner_x / 0.05f) > 126.0f;
+    EXPECT_EQ(cost(x, 65.0f) > 0.0f, under) << "center " << x;
+  }
+
+  // Follows the costmap from one plan to the next
+  costmap_ros->getCostmap()->resetMap(0, 0, 200, 200);
+  checker.setClearanceCost(info);
+  EXPECT_EQ(cost(118.5f, 0.0f), 0.0f);
 }
 
 int main(int argc, char ** argv)

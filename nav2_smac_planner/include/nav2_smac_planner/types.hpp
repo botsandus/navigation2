@@ -45,10 +45,16 @@ struct SearchInfo
   float cost_penalty{2.0};
   float retrospective_penalty{0.015};
   float rotation_penalty{5.0};
+  float rotation_start_penalty{0.0};
+  bool allow_rotation_in_place{false};
+  float min_rotation_angle{0.785};  // Not a parameter
+  int heuristic_weight_iterations{200000};  // Not a parameter, only with a desired clearance
   float analytic_expansion_ratio{3.5};
   float analytic_expansion_max_length{60.0};
   float analytic_expansion_max_cost{200.0};
   bool analytic_expansion_max_cost_override{false};
+  int analytic_expansion_max_direction_changes{-1};  // Negative for no limit
+  int analytic_expansion_fallback_iterations{20000};  // Not a parameter
   std::string lattice_filepath;
   bool cache_obstacle_heuristic{false};
   bool allow_reverse_expansion{false};
@@ -57,6 +63,14 @@ struct SearchInfo
   bool use_quadratic_cost_penalty{false};
   float max_traversal_cost{MAX_NON_OBSTACLE_COST};
   float max_traversal_cost_relief_radius{2.0};
+  float desired_clearance{0.0};  // 0 to disable
+  float desired_clearance_penalty{5.0};
+
+  // Whether an analytic expansion can be rejected for reasons that did not exist without these
+  bool useAnalyticExpansionFallback() const
+  {
+    return desired_clearance > 0.0f || analytic_expansion_max_direction_changes >= 0;
+  }
 };
 
 /**

@@ -202,6 +202,7 @@ void AStarAlgorithm<NodeT>::setGoal(
     _search_info.max_traversal_cost,
     _search_info.max_traversal_cost_relief_radius / _costmap->getResolution(),
     _start->pose.x, _start->pose.y, mx, my);
+  _collision_checker->setClearanceCost(_search_info);
 
   if constexpr (std::is_base_of_v<Node2D, NodeT>) {
     // Node2D-specific: simplified goal setting, no heading modes
@@ -348,6 +349,8 @@ bool AStarAlgorithm<NodeT>::createPath(
   _tolerance = tolerance;
   _best_heuristic_node = {std::numeric_limits<float>::max(), 0};
   clearQueue();
+  _expander->clearFallback();
+  _heuristic_weight = 1.0f;
 
   if (!areInputsValid()) {
     return false;
@@ -371,6 +374,7 @@ bool AStarAlgorithm<NodeT>::createPath(
   int approach_iterations = 0;
   NeighborIterator neighbor_iterator;
   int analytic_iterations = 0;
+  int fallback_iterations = 0;
   int closest_distance = std::numeric_limits<int>::max();
 
   // Given an index, return a node ptr reference if its collision-free and valid
@@ -398,7 +402,9 @@ bool AStarAlgorithm<NodeT>::createPath(
         std::chrono::duration_cast<std::chrono::duration<double>>(steady_clock::now() - start_time);
       if (static_cast<double>(planning_duration.count()) >= _max_planning_time) {
         // In case of timeout, return the path that is closest, if within tolerance.
-        return getClosestPathWithinTolerance(path);
+        expansion_result = _expander->takeFallback();
+        return expansion_result ? expansion_result->backtracePath(path) :
+               getClosestPathWithinTolerance(path);
       }
     }
 
@@ -419,6 +425,13 @@ bool AStarAlgorithm<NodeT>::createPath(
 
     iterations++;
 
+    // Search more directly towards the goal the longer it takes
+    if (_search_info.desired_clearance > 0.0f &&
+      iterations % _search_info.heuristic_weight_iterations == 0)
+    {
+      increaseHeuristicWeight();
+    }
+
     // 2) Mark Nbest as visited
     current_node->visited();
 
@@ -427,6 +440,12 @@ bool AStarAlgorithm<NodeT>::createPath(
     expansion_result = _expander->tryAnalyticExpansion(
       current_node, coarse_check_goals, fine_check_goals,
       _goal_manager.getGoalsCoordinates(), neighborGetter, analytic_iterations, closest_distance);
+    if (expansion_result == nullptr && _expander->hasFallback() &&
+      ++fallback_iterations > _search_info.analytic_expansion_fallback_iterations)
+    {
+      // Continued for long enough without finding a way to the goal within the limits
+      expansion_result = _expander->takeFallback();
+    }
     if (expansion_result != nullptr) {
       current_node = expansion_result;
     }
@@ -460,13 +479,15 @@ bool AStarAlgorithm<NodeT>::createPath(
         neighbor->parent = current_node;
 
         // 4.3) Add to queue with heuristic cost
-        addNode(g_cost + getHeuristicCost(neighbor), neighbor);
+        addNode(g_cost + _heuristic_weight * getHeuristicCost(neighbor), neighbor);
       }
     }
   }
 
   // If we run out of search options, return the path that is closest, if within tolerance.
-  return getClosestPathWithinTolerance(path);
+  expansion_result = _expander->takeFallback();
+  return expansion_result ? expansion_result->backtracePath(path) :
+         getClosestPathWithinTolerance(path);
 }
 
 template<typename NodeT>
@@ -514,6 +535,25 @@ template<typename NodeT>
 bool AStarAlgorithm<NodeT>::onVisitationCheckNode(const NodePtr & current_node)
 {
   return current_node->wasVisited();
+}
+
+template<typename NodeT>
+void AStarAlgorithm<NodeT>::increaseHeuristicWeight()
+{
+  constexpr float increase = 0.5f;
+  _heuristic_weight += increase;
+
+  // Update the priorities of the open set
+  std::vector<NodeElement> elements;
+  elements.reserve(_queue.size());
+  for (; !_queue.empty(); _queue.pop()) {
+    NodeElement element = _queue.top();
+    if (!element.second.graph_node_ptr->wasVisited()) {
+      element.first += increase * getHeuristicCost(element.second.graph_node_ptr);
+      elements.push_back(element);
+    }
+  }
+  _queue = NodeQueue(NodeComparator(), std::move(elements));
 }
 
 template<typename NodeT>

@@ -820,6 +820,162 @@ TEST(AStarTest, test_a_star_se2_direction_change_penalty)
   delete costmapA;
 }
 
+TEST(AStarTest, test_analytic_expansion_fallback)
+{
+  using Node = nav2_smac_planner::NodeHybrid;
+  auto lnode = std::make_shared<nav2::LifecycleNode>("test");
+  nav2_smac_planner::SearchInfo info;
+  info.minimum_turning_radius = 8.0;
+  info.analytic_expansion_max_length = 60.0;
+  info.analytic_expansion_max_cost = 100.0;
+  info.cost_penalty = 2.0;
+  nav2_smac_planner::AStarAlgorithm<Node> a_star(
+    nav2_smac_planner::MotionModel::REEDS_SHEPP, info);
+  int max_iterations = 10000;
+  a_star.initialize(false, max_iterations, 1000, 5000, 5.0, 41, 72);
+  auto costmap_ros = std::make_shared<nav2_costmap_2d::Costmap2DROS>();
+  costmap_ros->on_configure(rclcpp_lifecycle::State());
+  // A band over the maximum cost of an expansion between the starts and the goal
+  nav2_costmap_2d::Costmap2D costmap(100, 100, 0.1, 0.0, 0.0, 0);
+  for (unsigned int x = 0; x < 100; ++x) {
+    for (unsigned int y = 50; y < 55; ++y) {
+      costmap.setCost(x, y, 200);
+    }
+  }
+  *costmap_ros->getCostmap() = costmap;
+  nav2_smac_planner::GridCollisionChecker checker(costmap_ros, 72, lnode);
+  checker.setFootprint(nav2_costmap_2d::Footprint(), true, 0.0);
+  a_star.setCollisionChecker(&checker);
+  a_star.setStart(50u, 30u, 18u);
+  a_star.setGoal(50u, 70u, 18u);
+
+  std::unordered_map<uint64_t, std::unique_ptr<Node>> nodes;
+  std::function<bool(const uint64_t &, Node * &)> getter =
+    [&](const uint64_t & index, Node * & result) {
+      auto & stored = nodes[index];
+      if (!stored) {
+        stored = std::make_unique<Node>(index, a_star.getContext());
+      }
+      result = stored.get();
+      return true;
+    };
+  const auto make = [&](float x, float y, float accumulated_cost) {
+      Node * node = nullptr;
+      getter(Node::getIndex(x, y, 18, 100, 72), node);
+      node->pose = Node::Coordinates(x, y, 18.0f);
+      node->setAccumulatedCost(accumulated_cost);
+      return node;
+    };
+  Node * goal = make(50.0f, 70.0f, 0.0f);
+  Node * near = make(50.0f, 40.0f, 10.0f);
+  Node * expensive = make(50.0f, 38.0f, 500.0f);
+  Node * cheap = make(50.0f, 42.0f, 5.0f);
+
+  const auto attempt = [&](auto & expander, Node * from) {
+      int iterations = 0, closest_distance = std::numeric_limits<int>::max();
+      return expander.tryAnalyticExpansion(
+        from, {goal}, {}, {goal->pose}, getter, iterations, closest_distance);
+    };
+  const auto create = [&]() {
+      nav2_smac_planner::AnalyticExpansion<Node> expander(
+        nav2_smac_planner::MotionModel::REEDS_SHEPP, info, false, 72);
+      expander.setContext(a_star.getContext());
+      expander.setCollisionChecker(&checker);
+      return expander;
+    };
+
+  // Rejected for its cost, and forgotten by default
+  auto disabled = create();
+  EXPECT_EQ(attempt(disabled, near), nullptr);
+  EXPECT_FALSE(disabled.hasFallback());
+  EXPECT_EQ(disabled.takeFallback(), nullptr);
+
+  // Still rejected, but the cheapest one is kept
+  info.desired_clearance = 0.2f;
+  auto expander = create();
+  for (Node * from : {near, expensive, cheap, near}) {
+    EXPECT_EQ(attempt(expander, from), nullptr);
+    EXPECT_TRUE(expander.hasFallback());
+  }
+  ASSERT_EQ(expander.takeFallback(), goal);
+  Node * first = goal;
+  int steps = 0;
+  for (; first->parent && steps < 100; ++steps) {
+    first = first->parent;
+  }
+  EXPECT_EQ(first, cheap);
+  EXPECT_GT(steps, 10);
+  expander.clearFallback();
+  EXPECT_FALSE(expander.hasFallback());
+
+  // Never through an obstacle
+  for (unsigned int x = 0; x < 100; ++x) {
+    costmap_ros->getCostmap()->setCost(x, 52, nav2_costmap_2d::LETHAL_OBSTACLE);
+  }
+  nodes.clear();
+  goal = make(50.0f, 70.0f, 0.0f);
+  EXPECT_EQ(attempt(expander, make(50.0f, 40.0f, 10.0f)), nullptr);
+  EXPECT_FALSE(expander.hasFallback());
+}
+
+TEST(AStarTest, test_heuristic_weight_iterations)
+{
+  auto lnode = std::make_shared<nav2::LifecycleNode>("test");
+  nav2_smac_planner::SearchInfo info;
+  info.change_penalty = 0.1;
+  info.non_straight_penalty = 1.1;
+  info.reverse_penalty = 2.0;
+  info.minimum_turning_radius = 8;
+  info.analytic_expansion_max_length = 20.0;
+  info.cost_penalty = 1.7;
+  const unsigned int size_theta = 72;
+  auto costmap_ros = std::make_shared<nav2_costmap_2d::Costmap2DROS>();
+  costmap_ros->on_configure(rclcpp_lifecycle::State());
+  nav2_costmap_2d::Costmap2D costmap(100, 100, 0.1, 0.0, 0.0, 0);
+  for (unsigned int x = 40; x <= 60; ++x) {
+    for (unsigned int y = 40; y <= 60; ++y) {
+      costmap.setCost(x, y, 254);
+    }
+  }
+  *costmap_ros->getCostmap() = costmap;
+  nav2_smac_planner::GridCollisionChecker checker(costmap_ros, size_theta, lnode);
+  checker.setFootprint(nav2_costmap_2d::Footprint(), true, 0.0);
+
+  const auto iterations = [&]() {
+      nav2_smac_planner::AStarAlgorithm<nav2_smac_planner::NodeHybrid> a_star(
+        nav2_smac_planner::MotionModel::DUBIN, info);
+      int max_iterations = 200000;
+      a_star.initialize(false, max_iterations, 10, 5000, 120.0, 41, size_theta);
+      int last = 0;
+      // Every search starts over without a weight
+      for (int i = 0; i < 2; ++i) {
+        a_star.setCollisionChecker(&checker);
+        a_star.setStart(10u, 10u, 0u);
+        a_star.setGoal(80u, 80u, 40u);
+        nav2_smac_planner::NodeHybrid::CoordinateVector path;
+        int num = 0;
+        EXPECT_TRUE(a_star.createPath(path, num, 10.0f, []() {return false;}));
+        EXPECT_TRUE(i == 0 || num == last);
+        last = num;
+      }
+      return last;
+    };
+
+  // Off without a desired clearance
+  info.heuristic_weight_iterations = 500;
+  EXPECT_GT(iterations(), 2000);
+
+  info.desired_clearance = 0.2f;
+  info.heuristic_weight_iterations = 1000000;
+  const int without = iterations();
+  EXPECT_GT(without, 2000);
+  info.heuristic_weight_iterations = 500;
+  EXPECT_LT(iterations(), without);
+  // The same search as long as it is short
+  info.heuristic_weight_iterations = without + 1;
+  EXPECT_EQ(iterations(), without);
+}
+
 TEST(AStarTest, test_constants)
 {
   nav2_smac_planner::MotionModel mm = nav2_smac_planner::MotionModel::UNKNOWN;  // unknown

@@ -16,6 +16,7 @@
 #define NAV2_SMAC_PLANNER__NODE_HYBRID_HPP_
 
 #include <functional>
+#include <limits>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -123,6 +124,12 @@ struct HybridMotionTable
   std::vector<std::vector<double>> delta_ys;
   std::vector<TrigValues> trig_values;
   std::vector<float> travel_costs;
+  bool allow_rotation_in_place{false};
+  float rotation_penalty{0.0f};
+  float rotation_start_penalty{0.0f};
+  unsigned int min_rotation_bins{1u};  // Heading bins of the first step of a rotation
+  // Index of the first rotation in place in the projections, which are the last ones
+  unsigned int rotation_index{std::numeric_limits<unsigned int>::max()};
 };
 
 /**
@@ -400,6 +407,18 @@ public:
    * @return whether the path was able to be backtraced
    */
   bool backtracePath(CoordinateVector & path);
+
+  /**
+   * @brief Turn the projection of a rotation in place into the first step of a rotation, which
+   * turns by the minimum angle, if the footprint is free at all headings before it
+   * @param projection Projection by a heading bin, moved to the end of the step
+   * @param traverse_unknown If unknown costs are valid to traverse
+   * @param collision_checker Collision checker to use
+   * @return whether the headings before the end of the step are free
+   */
+  bool startRotation(
+    MotionPose & projection, const bool & traverse_unknown,
+    GridCollisionChecker * collision_checker) const;
 
   NodeHybrid * parent;
   Coordinates pose;

@@ -102,6 +102,7 @@ typename AnalyticExpansion<NodeT>::NodePtr AnalyticExpansion<NodeT>::tryAnalytic
         // Reset the counter and try the analytic path expansion
         analytic_iterations = desired_iterations;
         bool found_valid_expansion = false;
+        _over_limits = false;
 
         // First check the coarse search resolution goals
         for (auto & current_goal_node : coarse_check_goals) {
@@ -122,6 +123,10 @@ typename AnalyticExpansion<NodeT>::NodePtr AnalyticExpansion<NodeT>::tryAnalytic
               current_best_node = node;
             }
           }
+        }
+
+        if (!found_valid_expansion && _over_limits && _search_info.useAnalyticExpansionFallback()) {
+          updateFallback(current_node, coarse_check_goals, getter);
         }
 
         // perform a final search if we found a goal
@@ -217,6 +222,16 @@ typename AnalyticExpansion<NodeT>::AnalyticExpansionNodes AnalyticExpansion<Node
       #endif
     }
 
+    // Leave further changes of direction to the search, which weighs them against alternatives
+    if (_search_info.analytic_expansion_max_direction_changes >= 0 &&
+      direction_changes > _search_info.analytic_expansion_max_direction_changes)
+    {
+      _over_limits = true;
+      if (!_ignore_limits) {
+        return AnalyticExpansionNodes();
+      }
+    }
+
     // A move of sqrt(2) is guaranteed to be in a new cell
     static const float sqrt_2 = sqrtf(2.0f);
 
@@ -310,6 +325,9 @@ typename AnalyticExpansion<NodeT>::AnalyticExpansionNodes AnalyticExpansion<Node
             _search_info.analytic_expansion_max_cost_override)
           {
             failure = false;
+          } else {
+            _over_limits = true;
+            failure = !_ignore_limits;
           }
         }
       }
@@ -473,6 +491,66 @@ typename AnalyticExpansion<NodeT>::NodePtr AnalyticExpansion<NodeT>::setAnalytic
     }
     return goal_node;
   }
+}
+
+template<typename NodeT>
+void AnalyticExpansion<NodeT>::updateFallback(
+  const NodePtr & node, const NodeVector & goals, const NodeGetter & getter)
+{
+  if constexpr (!std::is_base_of_v<Node2D, NodeT>) {
+    if (node->getAccumulatedCost() >= _fallback_cost) {
+      return;
+    }
+
+    const auto & motion_table = _ctx->motion_table;
+    _ignore_limits = true;
+    for (const auto & goal : goals) {
+      const AnalyticExpansionNodes expansion =
+        getAnalyticPath(node, goal, getter, motion_table.state_space);
+      if (expansion.nodes.empty()) {
+        continue;
+      }
+
+      // As the traversal cost of the search, a change of direction being like a tight turn
+      float cost = node->getAccumulatedCost() + expansion.direction_changes *
+        motion_table.direction_change_penalty * motion_table.min_turning_radius;
+      Coordinates last = node->pose;
+      for (const auto & expanded : expansion.nodes) {
+        const Coordinates & pose = expanded.proposed_coords;
+        const float normalized_cost = expanded.node->getCost() / MAX_NON_OBSTACLE_COST;
+        const float cost_factor = _search_info.use_quadratic_cost_penalty ?
+          normalized_cost * normalized_cost : normalized_cost;
+        cost += std::hypot(pose.x - last.x, pose.y - last.y) *
+          (1.0f + motion_table.cost_penalty * cost_factor);
+        last = pose;
+      }
+      if (cost < _fallback_cost) {
+        _fallback_node = node;
+        _fallback_goal = goal;
+        _fallback_expansion = expansion;
+        _fallback_cost = cost;
+      }
+    }
+    _ignore_limits = false;
+  }
+}
+
+template<typename NodeT>
+typename AnalyticExpansion<NodeT>::NodePtr AnalyticExpansion<NodeT>::takeFallback()
+{
+  if (!hasFallback()) {
+    return NodePtr(nullptr);
+  }
+  return setAnalyticPath(_fallback_node, _fallback_goal, _fallback_expansion);
+}
+
+template<typename NodeT>
+void AnalyticExpansion<NodeT>::clearFallback()
+{
+  _fallback_node = nullptr;
+  _fallback_goal = nullptr;
+  _fallback_expansion = AnalyticExpansionNodes();
+  _fallback_cost = std::numeric_limits<float>::max();
 }
 
 template<typename NodeT>
