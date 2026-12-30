@@ -46,6 +46,8 @@ void ParametersHandler::start()
 
   auto get_param = getParamGetter(node_name_);
   get_param(verbose_, "verbose", false);
+  // The callbacks stay registered when the controller is deactivated
+  const bool is_first_start = !post_set_param_handler_;
   post_set_param_handler_ = node->add_post_set_parameters_callback(
     std::bind(
       &ParametersHandler::updateParametersCallback, this,
@@ -54,6 +56,24 @@ void ParametersHandler::start()
     std::bind(
       &ParametersHandler::validateParameterUpdatesCallback, this,
       std::placeholders::_1));
+  if (is_first_start) {
+    applyMissedUpdates();
+  }
+}
+
+void ParametersHandler::applyMissedUpdates()
+{
+  auto node = node_.lock();
+  std::vector<rclcpp::Parameter> missed;
+  for (const auto & [name, initial_param] : initial_params_) {
+    const auto param = node->get_parameter(name);
+    if (param != initial_param && validateParameterUpdatesCallback({param}).successful) {
+      missed.push_back(param);
+    }
+  }
+  if (!missed.empty()) {
+    updateParametersCallback(missed);
+  }
 }
 
 rcl_interfaces::msg::SetParametersResult

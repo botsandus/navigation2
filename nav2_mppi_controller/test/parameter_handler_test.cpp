@@ -360,6 +360,67 @@ TEST(ParameterHandlerTest, DynamicAndStaticParametersNotDeclaredTest)
   EXPECT_EQ(result.reason, std::string("One or more parameters were not declared before setting"));
 }
 
+TEST(ParameterHandlerTest, ParametersSetBeforeStartTest)
+{
+  auto node = std::make_shared<nav2::LifecycleNode>("my_node");
+  std::string name = "test";
+  ParametersHandlerWrapper handler(node, name);
+  auto getParameter = handler.getParamGetter(name);
+  double changed = 0.0, unchanged = 0.0;
+  int num_updates = 0;
+  getParameter(changed, "changed", 1.0);
+  getParameter(unchanged, "unchanged", 1.0);
+  handler.addPostCallback([&]() {num_updates++;});
+  unchanged = 2.0;  // Corrected while configuring, as the optimizer does
+
+  // Accepted, but no callback is registered yet
+  EXPECT_TRUE(node->set_parameter(rclcpp::Parameter("test.changed", 3.0)).successful);
+  EXPECT_DOUBLE_EQ(changed, 1.0);
+
+  handler.start();
+  EXPECT_DOUBLE_EQ(changed, 3.0);
+  EXPECT_DOUBLE_EQ(unchanged, 2.0);
+  EXPECT_EQ(num_updates, 1);
+}
+
+TEST(ParameterHandlerTest, InvalidParametersSetBeforeStartTest)
+{
+  auto node = std::make_shared<nav2::LifecycleNode>("my_node");
+  std::string name = "test";
+  ParametersHandlerWrapper handler(node, name);
+  auto getParameter = handler.getParamGetter(name);
+  int guarded = 0;
+  double valid = 0.0;
+  getParameter(guarded, "guarded", 1);
+  getParameter(valid, "valid", 1.0);
+  handler.addPreCallback(
+    "test.guarded",
+    [](const rclcpp::Parameter & param, rcl_interfaces::msg::SetParametersResult & result) {
+      result.successful = param.as_int() > 0;
+    });
+  node->set_parameter(rclcpp::Parameter("test.guarded", 0));
+  node->set_parameter(rclcpp::Parameter("test.valid", 2.0));
+
+  handler.start();
+  EXPECT_EQ(guarded, 1);
+  EXPECT_DOUBLE_EQ(valid, 2.0);
+}
+
+TEST(ParameterHandlerTest, NoUpdateOnStartWithoutChangesTest)
+{
+  auto node = std::make_shared<nav2::LifecycleNode>("my_node");
+  std::string name = "test";
+  ParametersHandlerWrapper handler(node, name);
+  auto getParameter = handler.getParamGetter(name);
+  double setting = 0.0;
+  int num_updates = 0;
+  getParameter(setting, "setting", 1.0);
+  handler.addPostCallback([&]() {num_updates++;});
+
+  handler.start();
+  EXPECT_EQ(num_updates, 0);
+}
+
 int main(int argc, char ** argv)
 {
   ::testing::InitGoogleTest(&argc, argv);
