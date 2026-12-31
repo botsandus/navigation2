@@ -149,6 +149,13 @@ public:
 
 protected:
   /**
+    * @brief Apply parameters that were set after they were read, but before the
+    * callbacks were registered. Unchanged parameters are skipped, to keep
+    * corrections made while configuring.
+    */
+  void applyMissedUpdates();
+
+  /**
     * @brief Gets parameter
     * @param setting Return Parameter type
     * @param name Parameter name
@@ -198,6 +205,8 @@ protected:
   std::unordered_map<std::string, std::function<get_param_func_t>> get_pre_callbacks_;
 
   std::vector<std::function<post_callback_t>> post_callbacks_;
+
+  std::unordered_map<std::string, rclcpp::Parameter> initial_params_;
 };
 
 inline auto ParametersHandler::getParamGetter(const std::string & ns)
@@ -241,6 +250,7 @@ void ParametersHandler::getParam(
     node, name, rclcpp::ParameterValue(default_value));
 
   setParam<ParamT>(setting, name, node);
+  initial_params_.emplace(name, node->get_parameter(name));
   setParamCallback(setting, name, param_type);
 }
 
